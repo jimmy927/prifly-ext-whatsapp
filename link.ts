@@ -16,7 +16,7 @@ export const PAIR_SPEC: PairSpec = {
   ],
   askPhone: true,
   phoneLabel: "Your phone number, with the country code",
-  hint: "To unlink, use Unlink in the WhatsApp chip, or remove prifly under Linked devices on your phone.",
+  hint: "To unlink, use Unlink on the Link WhatsApp board, or remove prifly under Linked devices on your phone.",
 };
 
 /** The pairing dialog, or null on a prifly that has none. */

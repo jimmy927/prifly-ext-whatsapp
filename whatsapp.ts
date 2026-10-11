@@ -17,7 +17,8 @@ import type { ConnectionUpdate, RawMessage, Runtime, WaSocket } from "./types";
 
 export type LinkState = "unlinked" | "linking" | "connecting" | "connected" | "reconnecting";
 
-export const NOT_LINKED = "WhatsApp is not linked: click Link in the WhatsApp chip";
+export const NOT_LINKED =
+  "WhatsApp is not linked: pick Link WhatsApp… in the launcher From a WhatsApp chat…";
 
 const LOGGED_OUT = 401;
 const RESTART_REQUIRED = 515;
@@ -36,13 +37,15 @@ export class WhatsApp {
   state: LinkState = "unlinked";
   /** Our own number, digits only, once known. */
   number: string | null = null;
+  /** The phone ended the link, and the reader has not linked again: the board says so. */
+  dropped = false;
   data: State;
   store: MessageStore | null = null;
   readonly queue: SendQueue;
   readonly history: HistoryLimiter;
   /** Chats the phone had nothing older for when asked: not asked again until the link is renewed. */
   readonly exhausted = new Set<string>();
-  /** Called whenever something a chip shows may have changed. */
+  /** Called whenever something a session chip or the board shows may have changed. */
   onChange: () => void = () => undefined;
 
   private sock: WaSocket | null = null;
@@ -95,6 +98,7 @@ export class WhatsApp {
   async link(): Promise<void> {
     if (this.linked || this.pairing !== null) return;
     const handle = openPairDialog(this.api);
+    this.dropped = false;
     if (handle === null) throw new Error("This prifly cannot show the pairing dialog.");
     this.pairing = handle;
     this.setState("linking");
@@ -186,7 +190,8 @@ export class WhatsApp {
 
   /** Throws, with the reason, if a send would be refused now: paused, or a cap reached. */
   preflightSend(): void {
-    if (this.data.paused) throw new Error("Not sent: sending is paused in the WhatsApp chip.");
+    if (this.data.paused)
+      throw new Error("Not sent: sending is paused; resume it on the Link WhatsApp board.");
     this.queue.check();
   }
 
@@ -338,12 +343,14 @@ export class WhatsApp {
     const dialog = this.pairing;
     this.pairing = null;
     await this.wipe();
+    this.dropped = dialog === null;
+    this.onChange();
     if (dialog !== null) {
       dialog.update({ qr: null, status: "WhatsApp refused the link. Close this and try again." });
       return;
     }
     this.api.notify(
-      "WhatsApp was unlinked on the phone. Click Link in the WhatsApp chip to link it again.",
+      "WhatsApp was unlinked on the phone. Pick Link WhatsApp… in the launcher From a WhatsApp chat… to link it again.",
       {
         tone: "warning",
       },

@@ -4,11 +4,13 @@ Your own WhatsApp in prifly, as a linked device (the way WhatsApp Web is one),
 through [Baileys](https://github.com/WhiskeySockets/Baileys) running inside
 prifly's host process.
 
-- A **chip in the status bar** shows the link: "WhatsApp linked · +46…" (green),
-  "Linking…", "Reconnecting" (orange) or "WhatsApp not linked" (grey). Its menu
-  has Link…, Unlink and Pause sending / Resume sending. Incoming messages only
-  put a count on the chip (and on the chip of a session started from that chat);
-  they never prompt a session.
+- The **Link WhatsApp board** (the launcher "From a WhatsApp chat…") shows the
+  link: "WhatsApp linked · +46…", "Linking…", "reconnecting…", "Link WhatsApp…"
+  (not linked), "Link WhatsApp again…" (the phone ended the link), "WhatsApp
+  needs a newer prifly", or an error line if WhatsApp could not start. Its
+  buttons are Pause sending / Resume sending and Unlink. Nothing goes in
+  prifly's status bar. A session started from a chat gets a chip with a count of
+  messages not yet read in prifly; incoming messages never prompt a session.
 - Sessions get three **tools**: `whatsapp_chats`, `whatsapp_thread` (Markdown,
   pictures saved to disk) and `whatsapp_send`. Sending is always a draft: the
   reader sees it in a dialog, may edit it, and nothing goes out until they click
@@ -31,13 +33,12 @@ knowingly.
 ## Link and unlink
 
 1. Enable the extension in prifly's Extensions dialog.
-2. Click **Link…** in the WhatsApp chip (or pick "Link WhatsApp…" in the
-   launcher). On your phone open WhatsApp, Settings, Linked devices, Link a
+2. Open the launcher "From a WhatsApp chat…" and pick "Link WhatsApp…". On your phone open WhatsApp, Settings, Linked devices, Link a
    device, and scan the QR code. Or choose "Type a code", enter your number, and
    on the phone choose "Link with phone number instead" and type the code.
-3. The chip turns green and stays linked across prifly restarts.
+3. The board shows the link and it stays linked across prifly restarts.
 
-**Unlink** in the chip logs out on the phone's side and removes every trace on
+**Unlink** on the board logs out on the phone's side and removes every trace on
 this computer in one click: the keys in prifly's secret store, the message
 database, saved media and saved chats. Unlinking on the phone (Linked devices)
 does the same the next time prifly connects. After about 14 days offline the
@@ -56,7 +57,7 @@ phone drops the device by itself.
 ## Needs
 
 A prifly that offers `api.secrets` and `api.pair` (features "secrets" and
-"pair-dialog"). On an older one the chip says "WhatsApp needs a newer prifly" and
+"pair-dialog"). On an older one the board says "WhatsApp needs a newer prifly" and
 nothing else is registered.
 
 ## Development
@@ -74,4 +75,4 @@ touch WhatsApp.
 | `auth-store.ts` | Baileys' auth state over `api.secrets` |
 | `store.ts`, `ingest.ts`, `message.ts` | The message store, filled from the socket's events |
 | `pacing.ts` | Every send-rate number, the send queue, history rate limit |
-| `tools.ts`, `launch.ts`, `chip.ts`, `link.ts`, `media.ts`, `state.ts` | Tools, launcher, chips, pairing dialog text, saved media, small state |
+| `tools.ts`, `launch.ts`, `chip.ts`, `link.ts`, `media.ts`, `state.ts` | Tools, launcher and board, session chips, pairing dialog text, saved media, small state |

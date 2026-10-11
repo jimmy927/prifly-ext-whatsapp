@@ -8,10 +8,17 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { action, activate } from "../index";
+import type { Decoration, LaunchBoard } from "@prifly/extension-api";
+import { activate, choices, launch } from "../index";
 import type { Clock } from "../pacing";
 import type { Codec, RawMessage, Runtime, SocketOptions, WaEvents, WaSocket } from "../types";
 import { type FakeApi, fakeApi } from "./fake-api";
+
+/** What the board answers for `query`, as a board whatever it returned. */
+export function boardOf(query: string): LaunchBoard {
+  const offered = choices("chat", query);
+  return Array.isArray(offered) ? { columns: [], items: offered } : offered;
+}
 
 /** Time the test moves by hand, or (with `auto`) that jumps ahead as soon as something waits on it. */
 export class FakeClock implements Clock {
@@ -162,8 +169,11 @@ export type Harness = {
   /** The newest socket. */
   sock: () => FakeSocket;
   stop: () => void;
-  chip: () => string;
-  /** Presses a menu item of the status chip. */
+  /** How the Link WhatsApp board says the link stands: its heading over the chats, or its one row. */
+  standing: () => string;
+  /** Every status bar the extension ever showed: always empty. */
+  statusBars: () => Decoration[][];
+  /** Picks a row or button of the board (link, unlink, pause, resume): what it answers. */
   press: (actionId: string) => Promise<string | undefined>;
 };
 
@@ -203,8 +213,12 @@ export async function start(
       return last;
     },
     stop,
-    chip: () => fake.chip()?.label ?? "",
-    press: (actionId) => action("status", actionId),
+    standing: () => {
+      const [first] = boardOf("").items;
+      return first?.group || (first?.title ?? "");
+    },
+    statusBars: () => fake.shown.map((shown) => shown.statusBar),
+    press: async (key) => (await launch("chat", key)).message,
   };
 }
 

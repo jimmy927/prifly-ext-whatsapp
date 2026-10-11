@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { choices, launch, launched, open } from "../index";
-import { type Harness, linkThroughDialog, seedChat, start } from "./harness";
+import { launch, launched, open } from "../index";
+import { boardOf, type Harness, linkThroughDialog, seedChat, start } from "./harness";
 
 const ANNA = "46700000001@s.whatsapp.net";
 
@@ -35,7 +35,7 @@ describe("the launcher", () => {
   test("not linked: one row that starts linking and starts no session", async () => {
     const h = await start();
     running = h;
-    const rows = choices("chat", "");
+    const rows = boardOf("").items;
     expect(rows.map((row) => row.title)).toEqual(["Link WhatsApp…"]);
     const answer = await launch("chat", rows[0]?.key ?? "");
     expect(answer.prompt).toBe("");
@@ -45,8 +45,8 @@ describe("the launcher", () => {
 
   test("linked: recent chats, filtered by the query", async () => {
     await linkedWithChat();
-    expect(choices("chat", "").map((row) => row.title)).toEqual(["Anna"]);
-    expect(choices("chat", "zzz")).toEqual([]);
+    expect(boardOf("").items.map((row) => row.title)).toEqual(["Anna"]);
+    expect(boardOf("zzz").items).toEqual([]);
   });
 
   test("open shows the messages as notes and the pictures as data URIs", async () => {
@@ -93,7 +93,8 @@ describe("the launcher", () => {
       ],
     });
     expect(chip()?.label).toBe("WhatsApp: Anna (1)");
-    expect(h.chip()).toBe("WhatsApp linked · +46701234567 (1)");
+    expect(h.standing()).toContain("1 new since you last read them here");
+    for (const bar of h.statusBars()) expect(bar).toEqual([]);
     // Only the chip lights: no session is prompted.
     expect(h.fake.notices).toHaveLength(0);
   });

@@ -28,7 +28,7 @@ describe("not linked", () => {
     running = h;
     for (const name of ["whatsapp_chats", "whatsapp_thread", "whatsapp_send"]) {
       await expect(h.fake.callTool(name, { chat: "x", text: "y" })).rejects.toThrow(
-        "WhatsApp is not linked: click Link in the WhatsApp chip",
+        "WhatsApp is not linked: pick Link WhatsApp…",
       );
     }
   });

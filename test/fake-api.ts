@@ -73,8 +73,6 @@ export type FakeApi = {
     options?: { scratchpad?: string | null; signal?: AbortSignal },
   ) => Promise<string>;
   shown: { bySession: Record<string, Decoration[]>; statusBar: Decoration[] }[];
-  /** The status-bar chip as last shown. */
-  chip: () => Decoration | undefined;
   notices: { text: string; tone: string | undefined }[];
   logs: { event: string; fields: Record<string, unknown> | undefined }[];
   secrets: Map<string, string>;
@@ -127,7 +125,7 @@ export function fakeApi(
   let dialogAnswer: string | null = null;
   const secrets = new Map<string, string>();
   const features = options.features ?? ALL_FEATURES;
-  const fake: Omit<FakeApi, "api" | "tools" | "callTool" | "chip" | "answerDialog"> = {
+  const fake: Omit<FakeApi, "api" | "tools" | "callTool" | "answerDialog"> = {
     shown: [],
     notices: [],
     logs: [],
@@ -202,7 +200,6 @@ export function fakeApi(
     api,
     tools: () => tools,
     callTool,
-    chip: () => fake.shown.at(-1)?.statusBar[0],
     answerDialog: (answer) => {
       dialogAnswer = answer;
     },
