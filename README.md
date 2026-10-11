@@ -1,70 +1,77 @@
-# prifly-ext-template
+# prifly-ext-whatsapp
 
-A minimal prifly extension to start a plugin from: one MCP tool that uses a
-connected account, one launch board, one panel, and tests of each against a
-fake `api`.
+Your own WhatsApp in prifly, as a linked device (the way WhatsApp Web is one),
+through [Baileys](https://github.com/WhiskeySockets/Baileys) running inside
+prifly's host process.
 
-## Start a plugin from it
+- A **chip in the status bar** shows the link: "WhatsApp linked · +46…" (green),
+  "Linking…", "Reconnecting" (orange) or "WhatsApp not linked" (grey). Its menu
+  has Link…, Unlink and Pause sending / Resume sending. Incoming messages only
+  put a count on the chip (and on the chip of a session started from that chat);
+  they never prompt a session.
+- Sessions get three **tools**: `whatsapp_chats`, `whatsapp_thread` (Markdown,
+  pictures saved to disk) and `whatsapp_send`. Sending is always a draft: the
+  reader sees it in a dialog, may edit it, and nothing goes out until they click
+  Send.
+- **From a WhatsApp chat…** in the launcher starts a session from a thread, with
+  the recent messages and pictures.
 
-1. Copy the folder to a repository of its own, beside your prifly checkout:
+## The risk, honestly
 
-   ```sh
-   cp -r ~/src/prifly/templates/prifly-ext-template ~/src/prifly-ext-<name>
-   cd ~/src/prifly-ext-<name> && git init -b main
-   ```
+This is an unofficial client. WhatsApp does not allow third-party clients, the
+Baileys maintainers themselves discourage automated messaging, and WhatsApp can
+ban a number it takes for a bot; in the worst case you lose the number. The
+extension tries not to look like a bot (every message waits for your Send, one
+at a time, at least 20 seconds apart, at most 30 an hour and 150 a day, with
+"typing" shown first, no first messages to strangers, no groups, no read
+receipts), but those numbers are our own guesses, not limits WhatsApp publishes
+(see `pacing.ts`). Use it on a number you can afford to lose, or accept the risk
+knowingly.
 
-2. Rename it: `id`, `name` and `description` in `prifly-extension.json`,
-   `name` in `package.json`, and the tool's `template_` prefix in
-   `whoami-tool.ts` (a tool name must be unique across every extension).
+## Link and unlink
 
-3. Get the types. They come from `@prifly/extension-api`, prifly's
-   `packages/extension-api`. Until it is published, link it once per machine
-   from your prifly checkout, then install:
+1. Enable the extension in prifly's Extensions dialog.
+2. Click **Link…** in the WhatsApp chip (or pick "Link WhatsApp…" in the
+   launcher). On your phone open WhatsApp, Settings, Linked devices, Link a
+   device, and scan the QR code. Or choose "Type a code", enter your number, and
+   on the phone choose "Link with phone number instead" and type the code.
+3. The chip turns green and stays linked across prifly restarts.
 
-   ```sh
-   (cd ~/src/prifly/packages/extension-api && bun link)
-   bun install
-   ```
+**Unlink** in the chip logs out on the phone's side and removes every trace on
+this computer in one click: the keys in prifly's secret store, the message
+database, saved media and saved chats. Unlinking on the phone (Linked devices)
+does the same the next time prifly connects. After about 14 days offline the
+phone drops the device by itself.
 
-   Once it is on npm, replace `"link:@prifly/extension-api"` in
-   `package.json` with its version.
+## Where things are kept
 
-4. Commit `bun.lock`. prifly installs a cloned extension's dependencies
-   itself, with `bun install --frozen-lockfile --production --ignore-scripts`,
-   when it clones it and when an update moves it: what the code imports at
-   run time goes under `dependencies`, tooling under `devDependencies`, and
-   the lock must match `package.json`. Install scripts (`postinstall` and the
-   like, yours and your dependencies') are never run, so pick dependencies
-   that work without them.
+| What | Where |
+|---|---|
+| Login credentials and Signal keys | `api.secrets` only (sealed by prifly), never on disk |
+| Messages | `messages.db` in the extension's folder, plaintext SQLite, mode 0600, pruned to the "Keep messages for (days)" setting (30) |
+| Pictures and files | `media/<chat>/` in the extension's folder, or the session's scratchpad for `whatsapp_thread` |
+| Chats started as sessions | `chats/<chat>/<time>/` (`thread.md` and media) |
+| Paused, and which session came from which chat | `state.json` |
 
-5. Try it in prifly: link the folder into the extensions folder and enable it
-   in the Extensions dialog.
+## Needs
 
-   ```sh
-   ln -s ~/src/prifly-ext-<name> ~/.local/share/prifly/extensions/<name>
-   ```
+A prifly that offers `api.secrets` and `api.pair` (features "secrets" and
+"pair-dialog"). On an older one the chip says "WhatsApp needs a newer prifly" and
+nothing else is registered.
 
-   A linked extension is your own checkout: prifly never updates it or
-   installs into it.
+## Development
 
-## Checks
-
-`bun test`, `bun run typecheck` and `bun run check` (biome: 500 lines per
-file, 120 per function, cognitive complexity 15, no `any`, no `!`).
-
-## What is where
+`bun install`, then `bun test`, `bun run typecheck` and `bun run check`.
+`@prifly/extension-api` (the types) comes from its git repository. Only
+`socket.ts` imports Baileys, and only when the extension is activated; everything
+else takes a socket factory, so the tests run against a fake socket and never
+touch WhatsApp.
 
 | File | What it is |
 |---|---|
-| `prifly-extension.json` | The manifest: `connections` (the accounts it uses and why), a `launch`er and a `panel` |
-| `index.ts` | What prifly imports: `activate(api)` registers the tool; `choices`, `launch` and `panel` answer the launcher and the panel |
-| `whoami-tool.ts` | The MCP tool, `mcp__prifly__template_whoami`: calls Microsoft Graph through `api.connections.fetch`, so prifly holds the token |
-| `things.ts` | The board's items and the session a picked one starts |
-| `panel/` | The panel's page; it fetches `api/things`, answered by `panel` in `index.ts` |
-| `test/fake-api.ts` | A fake `api` that records what the extension shows, logs and registers, and a fake `api.connections` over a fake token endpoint — copy it as it is |
-| `test/index.test.ts` | Tests of the tool, the launcher and the panel against the fakes |
-
-Import prifly's types with `import type`: they are erased, so the host never
-needs the package to run the extension. Everything added to the api after
-its first version is optional (`api.tools?.register`, `api.connections?.list`):
-call it that way, and the extension still loads on an older prifly.
+| `whatsapp.ts` | The link: connect, pairing dialog, reconnect with backoff, logged-out, unlink, paced sending |
+| `socket.ts` | The only Baileys import; the socket factory and the credentials codec |
+| `auth-store.ts` | Baileys' auth state over `api.secrets` |
+| `store.ts`, `ingest.ts`, `message.ts` | The message store, filled from the socket's events |
+| `pacing.ts` | Every send-rate number, the send queue, history rate limit |
+| `tools.ts`, `launch.ts`, `chip.ts`, `link.ts`, `media.ts`, `state.ts` | Tools, launcher, chips, pairing dialog text, saved media, small state |

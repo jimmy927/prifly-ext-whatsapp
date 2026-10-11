@@ -1,33 +1,28 @@
 {
-  "id": "template",
-  "name": "Template",
-  "description": "A minimal prifly extension to start a plugin from: one MCP tool, one launch board, one panel.",
+  "id": "whatsapp",
+  "name": "WhatsApp",
+  "description": "Your own WhatsApp as a linked device: sessions can read your chats and draft replies that are sent only when you click Send, and a session can start from a chat.",
   "version": "0.1.0",
   "main": "index.ts",
-  "connections": [
+  "prompt": "prompt.md",
+  "settings": [
     {
-      "provider": "microsoft",
-      "scopes": ["User.Read"],
-      "why": "Reads your name, to show which account the template's tool uses."
+      "id": "historyDays",
+      "label": "Keep messages for (days)",
+      "description": "How long prifly keeps the messages it has read from your WhatsApp on this computer. Older ones are deleted; Unlink deletes all of them.",
+      "type": "number",
+      "default": 30,
+      "min": 1,
+      "max": 365
     }
   ],
   "launch": [
     {
-      "id": "things",
-      "label": "Template things",
-      "icon": "box",
-      "description": "Start a session from one of the template's things",
-      "searchPlaceholder": "Search things"
-    }
-  ],
-  "panels": [
-    {
-      "id": "things",
-      "label": "Template",
-      "icon": "box",
-      "description": "The template's things, in a window of its own",
-      "folder": "panel",
-      "page": "index.html"
+      "id": "chat",
+      "label": "From a WhatsApp chat…",
+      "icon": "link",
+      "description": "Start a session from one of your WhatsApp chats, with the recent messages and pictures. Linking WhatsApp starts here too.",
+      "searchPlaceholder": "Filter chats by name or number…"
     }
   ]
 }

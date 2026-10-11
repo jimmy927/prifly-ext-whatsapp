@@ -1,0 +1,253 @@
+/**
+ * The pieces every test needs: a fake Baileys socket, a clock that does not
+ * wait, a codec, and `start`, which activates the extension against them in a
+ * temporary folder. No test talks to WhatsApp.
+ */
+
+import { EventEmitter } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { action, activate } from "../index";
+import type { Clock } from "../pacing";
+import type { Codec, RawMessage, Runtime, SocketOptions, WaEvents, WaSocket } from "../types";
+import { type FakeApi, fakeApi } from "./fake-api";
+
+/** Time the test moves by hand, or (with `auto`) that jumps ahead as soon as something waits on it. */
+export class FakeClock implements Clock {
+  time = 1_800_000_000_000;
+  next = 0.5;
+  auto = false;
+  readonly waits: number[] = [];
+  private timers: { at: number; run: () => void; live: boolean }[] = [];
+
+  now(): number {
+    return this.time;
+  }
+
+  random(): number {
+    return this.next;
+  }
+
+  setTimer(run: () => void, ms: number): () => void {
+    this.waits.push(ms);
+    const timer = { at: this.time + ms, run, live: true };
+    if (this.auto) {
+      queueMicrotask(() => {
+        if (!timer.live) return;
+        this.time = Math.max(this.time, timer.at);
+        run();
+      });
+    } else this.timers.push(timer);
+    return () => {
+      timer.live = false;
+    };
+  }
+
+  /** Moves time on and runs what falls due. */
+  advance(ms: number): void {
+    const until = this.time + ms;
+    for (;;) {
+      const due = this.timers
+        .filter((timer) => timer.live && timer.at <= until)
+        .sort((a, b) => a.at - b.at)[0];
+      if (due === undefined) break;
+      due.live = false;
+      this.time = Math.max(this.time, due.at);
+      due.run();
+    }
+    this.time = until;
+  }
+
+  /** Timers waiting. */
+  get pending(): number {
+    return this.timers.filter((timer) => timer.live).length;
+  }
+}
+
+export class FakeSocket implements WaSocket {
+  readonly emitter = new EventEmitter();
+  readonly ev = {
+    on: <K extends keyof WaEvents>(event: K, handler: (data: WaEvents[K]) => void) =>
+      this.emitter.on(event, handler),
+  };
+  /** Everything called, in order, e.g. "presence:composing". */
+  readonly calls: string[] = [];
+  readonly sent: { jid: string; text: string; quoted: RawMessage | undefined }[] = [];
+  readonly pairingCodes: string[] = [];
+  readonly historyRequests: number[] = [];
+  ended = false;
+  loggedOut = false;
+  failDownload = false;
+  /** What fetchMessageHistory delivers: called when the extension asks. */
+  onHistoryRequest: () => void = () => undefined;
+
+  readonly options: SocketOptions;
+
+  constructor(options: SocketOptions) {
+    this.options = options;
+  }
+
+  emit<K extends keyof WaEvents>(event: K, data: WaEvents[K]): void {
+    this.emitter.emit(event, data);
+  }
+
+  async sendMessage(
+    jid: string,
+    content: { text: string },
+    options?: { quoted?: RawMessage },
+  ): Promise<RawMessage | undefined> {
+    this.calls.push("send");
+    this.sent.push({ jid, text: content.text, quoted: options?.quoted });
+    return {
+      key: { remoteJid: jid, id: `SENT${this.sent.length}`, fromMe: true },
+      message: { conversation: content.text },
+      messageTimestamp: 1_800_000_000,
+    };
+  }
+
+  async requestPairingCode(digits: string): Promise<string> {
+    this.calls.push(`pairing:${digits}`);
+    this.pairingCodes.push(digits);
+    return "ABCD-EFGH";
+  }
+
+  async fetchMessageHistory(count: number, _key: unknown, oldest: number): Promise<string> {
+    this.calls.push("history");
+    this.historyRequests.push(count, oldest);
+    this.onHistoryRequest();
+    return "request";
+  }
+
+  async presenceSubscribe(jid: string): Promise<void> {
+    this.calls.push(`subscribe:${jid}`);
+  }
+
+  async sendPresenceUpdate(presence: "composing" | "paused", jid?: string): Promise<void> {
+    this.calls.push(`presence:${presence}:${jid ?? ""}`);
+  }
+
+  end(): void {
+    this.ended = true;
+    this.calls.push("end");
+  }
+
+  async logout(): Promise<void> {
+    this.loggedOut = true;
+    this.calls.push("logout");
+  }
+
+  async updateMediaMessage(message: RawMessage): Promise<RawMessage> {
+    return message;
+  }
+
+  async downloadMedia(): Promise<Uint8Array> {
+    if (this.failDownload) throw new Error("gone from the server");
+    return new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  }
+}
+
+export const fakeCodec: Codec = {
+  stringify: (value) => JSON.stringify(value),
+  parse: (text) => JSON.parse(text),
+  initCreds: () => ({ noiseKey: "n", registered: false }),
+  reviveKey: (_type, value) => value,
+};
+
+export type Harness = {
+  fake: FakeApi;
+  clock: FakeClock;
+  folder: string;
+  sockets: FakeSocket[];
+  /** The newest socket. */
+  sock: () => FakeSocket;
+  stop: () => void;
+  chip: () => string;
+  /** Presses a menu item of the status chip. */
+  press: (actionId: string) => Promise<string | undefined>;
+};
+
+export async function start(
+  options: {
+    secrets?: Record<string, string>;
+    features?: string[];
+    settings?: Record<string, number>;
+  } = {},
+): Promise<Harness> {
+  const folder = mkdtempSync(join(tmpdir(), "wa-test-"));
+  const fake = fakeApi({
+    folder,
+    ...(options.features === undefined ? {} : { features: options.features }),
+    ...(options.settings === undefined ? {} : { settings: options.settings }),
+  });
+  for (const [key, value] of Object.entries(options.secrets ?? {})) fake.secrets.set(key, value);
+  const clock = new FakeClock();
+  const sockets: FakeSocket[] = [];
+  const runtime: Runtime = {
+    codec: fakeCodec,
+    makeSocket: (socketOptions) => {
+      const sock = new FakeSocket(socketOptions);
+      sockets.push(sock);
+      return sock;
+    },
+  };
+  const stop = await activate(fake.api, { runtime, clock });
+  return {
+    fake,
+    clock,
+    folder,
+    sockets,
+    sock: () => {
+      const [last] = sockets.slice(-1);
+      if (last === undefined) throw new Error("no socket was made");
+      return last;
+    },
+    stop,
+    chip: () => fake.chip()?.label ?? "",
+    press: (actionId) => action("status", actionId),
+  };
+}
+
+/** Lets pending promise callbacks run. */
+export async function settle(): Promise<void> {
+  for (let round = 0; round < 8; round++) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** Credentials as a finished link leaves them. */
+export const LINKED_CREDS = JSON.stringify({
+  noiseKey: "n",
+  registered: true,
+  me: { id: "46701234567:12@s.whatsapp.net", name: "Me" },
+});
+
+/** Links through the pairing dialog the way a phone would, leaving the extension connected. */
+export async function linkThroughDialog(harness: Harness): Promise<void> {
+  await harness.press("link");
+  await settle();
+  const first = harness.sock();
+  first.emit("connection.update", { qr: "QR-1" });
+  const creds = first.options.auth.creds;
+  Object.assign(creds, { me: { id: "46701234567:12@s.whatsapp.net" }, registered: true });
+  first.emit("creds.update", { me: { id: "46701234567:12@s.whatsapp.net" } });
+  first.emit("connection.update", {
+    connection: "close",
+    lastDisconnect: { error: { output: { statusCode: 515 } } },
+  });
+  await settle();
+  harness.sock().emit("connection.update", { connection: "open" });
+  await settle();
+}
+
+/** Seeds a one-to-one chat of `texts` (alternating from them and from me) through a history sync. */
+export function seedChat(sock: FakeSocket, jid: string, name: string, texts: string[]): void {
+  sock.emit("messaging-history.set", {
+    chats: [{ id: jid, name, unreadCount: 0, conversationTimestamp: 1_800_000_000 }],
+    contacts: [{ id: jid, name }],
+    messages: texts.map((text, index) => ({
+      key: { remoteJid: jid, id: `M${index + 1}`, fromMe: index % 2 === 1 },
+      message: { conversation: text },
+      messageTimestamp: 1_800_000_000 - (texts.length - index) * 60,
+      pushName: name,
+    })),
+  });
+}

@@ -1,0 +1,109 @@
+/**
+ * The small slice of Baileys this extension uses, written as our own types so
+ * that only `socket.ts` needs the library. A real socket is cast to `WaSocket`
+ * there; a test hands in a fake of the same shape.
+ */
+
+/** A message as Baileys hands it over; only the fields we read, all loosely typed. */
+export type RawMessage = {
+  key?: {
+    remoteJid?: string | null;
+    id?: string | null;
+    fromMe?: boolean | null;
+    participant?: string | null;
+  } | null;
+  message?: Record<string, unknown> | null;
+  messageTimestamp?: number | string | { toNumber(): number } | null;
+  pushName?: string | null;
+};
+
+export type RawChat = {
+  id?: string | null;
+  name?: string | null;
+  unreadCount?: number | null;
+  conversationTimestamp?: number | string | { toNumber(): number } | null;
+};
+
+export type RawContact = {
+  id?: string | null;
+  name?: string | null;
+  notify?: string | null;
+  verifiedName?: string | null;
+};
+
+export type ConnectionUpdate = {
+  connection?: "open" | "close" | "connecting";
+  qr?: string;
+  lastDisconnect?: { error?: unknown };
+  isNewLogin?: boolean;
+};
+
+export type WaEvents = {
+  "connection.update": ConnectionUpdate;
+  "creds.update": Record<string, unknown>;
+  "messaging-history.set": {
+    chats: RawChat[];
+    contacts: RawContact[];
+    messages: RawMessage[];
+    isLatest?: boolean;
+  };
+  "messages.upsert": { messages: RawMessage[]; type: string };
+  "chats.upsert": RawChat[];
+  "chats.update": RawChat[];
+  "contacts.upsert": RawContact[];
+  "contacts.update": RawContact[];
+};
+
+export type WaSocket = {
+  /** EventEmitter-like. */
+  ev: { on<K extends keyof WaEvents>(event: K, handler: (data: WaEvents[K]) => void): unknown };
+  sendMessage(
+    jid: string,
+    content: { text: string },
+    options?: { quoted?: RawMessage },
+  ): Promise<RawMessage | undefined>;
+  requestPairingCode(digits: string): Promise<string>;
+  fetchMessageHistory(
+    count: number,
+    oldestKey: NonNullable<RawMessage["key"]>,
+    oldestTimestamp: number,
+  ): Promise<string>;
+  presenceSubscribe(jid: string): Promise<void>;
+  sendPresenceUpdate(presence: "composing" | "paused", jid?: string): Promise<void>;
+  /** Closes the connection but keeps the link. */
+  end(error?: Error): void | Promise<void>;
+  /** Unlinks this device on the phone's side, then closes. */
+  logout(): Promise<void>;
+  updateMediaMessage(message: RawMessage): Promise<RawMessage>;
+  /** The media of a message, decrypted. */
+  downloadMedia(message: RawMessage): Promise<Uint8Array>;
+};
+
+/** Signal keys by type and id, as Baileys' `SignalKeyStore` reads and writes them. */
+export type KeyStore = {
+  get(type: string, ids: string[]): Promise<Record<string, unknown>>;
+  set(data: Record<string, Record<string, unknown> | undefined>): Promise<void>;
+};
+
+/** What Baileys is given to know who we are. */
+export type AuthState = { creds: Record<string, unknown>; keys: KeyStore };
+
+/** How Baileys writes its objects (they hold Buffers) as text and back, and the one object it makes. */
+export type Codec = {
+  stringify(value: unknown): string;
+  parse(text: string): unknown;
+  initCreds(): Record<string, unknown>;
+  /** Some key types need turning back into the library's own class. */
+  reviveKey(type: string, value: unknown): unknown;
+};
+
+export type SocketOptions = {
+  auth: AuthState;
+  /** Where the library's own warnings and errors go. */
+  log: (event: string, fields?: Record<string, string | number | boolean | null>) => void;
+};
+
+export type SocketFactory = (options: SocketOptions) => WaSocket;
+
+/** What `socket.ts` gives once Baileys is loaded. */
+export type Runtime = { codec: Codec; makeSocket: SocketFactory };

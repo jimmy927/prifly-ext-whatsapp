@@ -1,194 +1,144 @@
 /**
- * A fake of prifly's `api`, for an extension's own tests: everything it is
- * asked to show, log or register is kept to look at, and `api.connections`
- * runs against a fake token endpoint and a fake provider instead of a real
- * account. Copy it into a plugin's `test/` as it is; nothing in it is
- * specific to the template.
- *
- *     const fake = fakeApi({ connections: fakeConnections({ accounts: [ACCOUNT], provider }) });
- *     activate(fake.api);
- *     expect(await fake.callTool("my_tool", {})).toBe("…");
+ * A fake of prifly's `api` for this extension's tests: everything it is asked
+ * to show, log, register, ask or pair is kept to look at, `api.secrets` is a
+ * map, and `api.pair` is a dialog the test can type a phone number into or
+ * cancel.
  */
 
 import type {
   Decoration,
+  DialogSpec,
   ExtensionApi,
-  ExtensionConnection,
-  ExtensionConnectionsApi,
-  ExtensionFetchOptions,
-  ExtensionNeedsSignIn,
-  ExtensionPickAnswer,
   ExtensionTool,
-  LauncherFlag,
+  PairHandle,
+  PairSpec,
+  PairUpdate,
   SettingValues,
 } from "@prifly/extension-api";
 
-/** A connected account the fake knows, with the scopes it was granted. */
-export type FakeAccount = { id: string; provider: string; account: string; scopes: string[] };
+/** A queue read as an async iterable, closed by `end`. */
+class Phones implements AsyncIterable<string> {
+  private readonly items: string[] = [];
+  private waiter: ((result: IteratorResult<string>) => void) | null = null;
+  private ended = false;
 
-/** The provider's API: what a request with a live token gets back. */
-export type FakeProvider = (request: Request) => Response | Promise<Response>;
-
-/**
- * prifly's side of a grant: which access token each connection gets, and
- * which grants the provider ended. `revoke` makes `fetch` and `token` answer
- * `needsSignIn`, as a revoked or expired grant does; `signIn` revives it.
- */
-export class FakeTokenEndpoint {
-  private readonly issuedCount = new Map<string, number>();
-  private readonly ended = new Set<string>();
-
-  /** A fresh token for the connection, or null when its grant ended. */
-  issue(connection: string): string | null {
-    if (this.ended.has(connection)) return null;
-    const count = (this.issuedCount.get(connection) ?? 0) + 1;
-    this.issuedCount.set(connection, count);
-    return `token-${connection}-${count}`;
+  push(value: string): void {
+    if (this.waiter !== null) {
+      const wake = this.waiter;
+      this.waiter = null;
+      wake({ value, done: false });
+    } else this.items.push(value);
   }
 
-  revoke(connection: string): void {
-    this.ended.add(connection);
+  end(): void {
+    this.ended = true;
+    this.waiter?.({ value: undefined, done: true });
+    this.waiter = null;
   }
 
-  revive(connection: string): void {
-    this.ended.delete(connection);
-  }
-
-  isEnded(connection: string): boolean {
-    return this.ended.has(connection);
-  }
-
-  /** How many tokens the connection was given. */
-  issued(connection: string): number {
-    return this.issuedCount.get(connection) ?? 0;
+  [Symbol.asyncIterator](): AsyncIterator<string> {
+    return {
+      next: () => {
+        const value = this.items.shift();
+        if (value !== undefined) return Promise.resolve({ value, done: false });
+        if (this.ended) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => {
+          this.waiter = resolve;
+        });
+      },
+    };
   }
 }
 
-export type FakeConnections = {
-  connections: ExtensionConnectionsApi;
-  endpoint: FakeTokenEndpoint;
-  accounts: FakeAccount[];
-  /** Every request `fetch` sent to the provider, its `Authorization` header set. */
-  requests: Request[];
+/** One pairing dialog the extension opened. */
+export type FakePair = {
+  spec: PairSpec;
+  updates: PairUpdate[];
+  /** What the dialog shows now: every update merged. */
+  shown: PairUpdate;
+  closedByExtension: boolean;
+  /** The reader types a phone number in the code tab. */
+  typePhone(phone: string): void;
+  /** The reader cancels. */
+  cancel(): void;
 };
 
-const NO_PROVIDER: FakeProvider = () => new Response("no fake provider", { status: 404 });
-
-/**
- * `api.connections` over fake accounts. `provider` answers what `fetch`
- * sends; `scopes` is what the manifest lets `signIn` ask for, by provider
- * (left out, anything). `signIn` with no `connection` connects a new
- * account `<provider>-<n>@example.com`.
- */
-export function fakeConnections(
-  options: {
-    accounts?: FakeAccount[];
-    provider?: FakeProvider;
-    scopes?: Record<string, string[]>;
-  } = {},
-): FakeConnections {
-  const accounts = [...(options.accounts ?? [])];
-  const endpoint = new FakeTokenEndpoint();
-  const requests: Request[] = [];
-  const provider = options.provider ?? NO_PROVIDER;
-
-  const find = (id: string): FakeAccount => {
-    const account = accounts.find((each) => each.id === id);
-    if (account === undefined) throw new Error(`No connection ${id}`);
-    return account;
-  };
-  const needsSignIn = (account: FakeAccount): ExtensionNeedsSignIn => ({
-    needsSignIn: { connection: account.id, provider: account.provider, account: account.account },
-  });
-  const view = (account: FakeAccount): ExtensionConnection => ({
-    id: account.id,
-    provider: account.provider,
-    account: account.account,
-    client: "prifly",
-    scopes: [...account.scopes],
-    state: endpoint.isEnded(account.id) ? "needs-sign-in" : "ok",
-  });
-
-  const connections: ExtensionConnectionsApi = {
-    list: (wanted) =>
-      accounts.filter((each) => wanted === undefined || each.provider === wanted).map(view),
-    async fetch(id, request, _options?: ExtensionFetchOptions) {
-      const account = find(id);
-      const token = endpoint.issue(id);
-      if (token === null) return needsSignIn(account);
-      // Two calls: Bun types a string and a Request as separate overloads of the constructor.
-      const sent = typeof request === "string" ? new Request(request) : new Request(request);
-      sent.headers.set("Authorization", `Bearer ${token}`);
-      requests.push(sent);
-      return await provider(new Request(sent));
-    },
-    async token(id) {
-      const account = find(id);
-      const token = endpoint.issue(id);
-      return token === null ? needsSignIn(account) : { token };
-    },
-    async signIn(providerName, scopes, signInOptions) {
-      const allowed = options.scopes?.[providerName];
-      const refused = scopes.filter((scope) => allowed !== undefined && !allowed.includes(scope));
-      if (refused.length > 0) {
-        return { ok: false, message: `Not in the manifest: ${refused.join(", ")}` };
-      }
-      const existing = signInOptions?.connection;
-      if (existing !== undefined) {
-        const account = find(existing);
-        account.scopes = [...new Set([...account.scopes, ...scopes])];
-        endpoint.revive(existing);
-        return { ok: true, connection: account.id, account: account.account };
-      }
-      const account: FakeAccount = {
-        id: `${providerName}-${accounts.length + 1}`,
-        provider: providerName,
-        account: `${providerName}-${accounts.length + 1}@example.com`,
-        scopes: [...scopes],
-      };
-      accounts.push(account);
-      return { ok: true, connection: account.id, account: account.account };
-    },
-  };
-  return { connections, endpoint, accounts, requests };
-}
-
-/** What the extension did with the fake api, to look at in a test. */
 export type FakeApi = {
   api: ExtensionApi;
-  /** The tools of the last `tools.register`. */
   tools: () => ExtensionTool[];
-  /** Calls one registered tool the way a session would; the pick card answers `pick`. */
+  /** Calls one registered tool the way a session would. */
   callTool: (
     name: string,
     args: Record<string, unknown>,
-    pick?: ExtensionPickAnswer,
+    options?: { scratchpad?: string | null; signal?: AbortSignal },
   ) => Promise<string>;
   shown: { bySession: Record<string, Decoration[]>; statusBar: Decoration[] }[];
-  flags: Map<string, LauncherFlag | null>;
-  notices: { text: string; tone: string | undefined; session: string | undefined }[];
+  /** The status-bar chip as last shown. */
+  chip: () => Decoration | undefined;
+  notices: { text: string; tone: string | undefined }[];
   logs: { event: string; fields: Record<string, unknown> | undefined }[];
+  secrets: Map<string, string>;
+  pairs: FakePair[];
+  dialogs: DialogSpec[];
+  /** What the next `api.dialog` answers: the edited text, or null for Cancel. */
+  answerDialog: (answer: string | null) => void;
 };
+
+export const ALL_FEATURES = ["settings", "tool-scratchpad", "secrets", "pair-dialog", "open-url"];
+
+function fakePair(spec: PairSpec): { pair: FakePair; handle: PairHandle } {
+  const phones = new Phones();
+  let finish: (how: "cancelled" | "closed") => void = () => undefined;
+  const closed = new Promise<"cancelled" | "closed">((resolve) => {
+    finish = resolve;
+  });
+  const pair: FakePair = {
+    spec,
+    updates: [],
+    shown: {},
+    closedByExtension: false,
+    typePhone: (phone) => phones.push(phone),
+    cancel: () => {
+      phones.end();
+      finish("cancelled");
+    },
+  };
+  const handle: PairHandle = {
+    update: (next) => {
+      pair.updates.push(next);
+      pair.shown = { ...pair.shown, ...next };
+    },
+    close: () => {
+      pair.closedByExtension = true;
+      phones.end();
+      finish("closed");
+    },
+    phones,
+    closed,
+  };
+  return { pair, handle };
+}
 
 /** A fake `api`; parts left out of `options` are prifly's quiet defaults. */
 export function fakeApi(
-  options: {
-    connections?: ExtensionConnectionsApi;
-    settings?: SettingValues;
-    folder?: string;
-  } = {},
+  options: { settings?: SettingValues; folder?: string; features?: string[] } = {},
 ): FakeApi {
   let tools: ExtensionTool[] = [];
-  const fake: Omit<FakeApi, "api" | "tools" | "callTool"> = {
+  let dialogAnswer: string | null = null;
+  const secrets = new Map<string, string>();
+  const features = options.features ?? ALL_FEATURES;
+  const fake: Omit<FakeApi, "api" | "tools" | "callTool" | "chip" | "answerDialog"> = {
     shown: [],
-    flags: new Map(),
     notices: [],
     logs: [],
+    secrets,
+    pairs: [],
+    dialogs: [],
   };
   const api: ExtensionApi = {
-    features: ["settings", "start-session", "session-lookup"],
-    ...(options.settings === undefined ? {} : { settings: options.settings }),
-    ...(options.connections === undefined ? {} : { connections: options.connections }),
+    features,
+    settings: options.settings ?? { historyDays: 30 },
+    onSettings: () => undefined,
     tools: {
       register: (given) => {
         tools = given;
@@ -196,9 +146,9 @@ export function fakeApi(
     },
     show: (bySession, statusBar) => void fake.shown.push({ bySession, statusBar }),
     snoozeOptions: () => undefined,
-    flag: (launchId, flag) => void fake.flags.set(launchId, flag),
-    notify: (text, notifyOptions) =>
-      void fake.notices.push({ text, tone: notifyOptions?.tone, session: notifyOptions?.session }),
+    flag: () => undefined,
+    notify: (text, notifyOptions) => void fake.notices.push({ text, tone: notifyOptions?.tone }),
+    openUrl: async () => true,
     machines: { report: () => undefined },
     onAction: () => undefined,
     sessions: () => [],
@@ -211,17 +161,51 @@ export function fakeApi(
     prompt: async () => ({ delivered: false }),
     start: async () => ({ started: false, reason: "A fake api starts no session." }),
     snooze: () => undefined,
-    dialog: async () => null,
+    dialog: (async (spec: DialogSpec) => {
+      fake.dialogs.push(spec);
+      return dialogAnswer;
+    }) as ExtensionApi["dialog"],
   };
-  const callTool: FakeApi["callTool"] = (name, args, pick = null) => {
+  if (features.includes("secrets")) {
+    api.secrets = {
+      get: async (key) => secrets.get(key) ?? null,
+      set: async (key, value) =>
+        void (value === null ? secrets.delete(key) : secrets.set(key, value)),
+      keys: async (prefix = "") =>
+        [...secrets.keys()].filter((key) => key.startsWith(prefix)).sort(),
+    };
+  }
+  if (features.includes("pair-dialog")) {
+    api.pair = (spec) => {
+      const { pair, handle } = fakePair(spec);
+      fake.pairs.push(pair);
+      return handle;
+    };
+  }
+  const callTool: FakeApi["callTool"] = (name, args, callOptions = {}) => {
     const tool = tools.find((each) => each.name === name);
     if (tool === undefined) throw new Error(`No tool ${name} registered`);
     const ctx = {
       session: "fake-session",
-      pick: async () => pick,
-      signal: new AbortController().signal,
+      pick: async () => null,
+      signal: callOptions.signal ?? new AbortController().signal,
+      get scratchpad(): string {
+        if (callOptions.scratchpad === null || callOptions.scratchpad === undefined) {
+          throw new Error("no scratchpad");
+        }
+        return callOptions.scratchpad;
+      },
     };
     return tool.call(args, ctx);
   };
-  return { api, tools: () => tools, callTool, ...fake };
+  return {
+    api,
+    tools: () => tools,
+    callTool,
+    chip: () => fake.shown.at(-1)?.statusBar[0],
+    answerDialog: (answer) => {
+      dialogAnswer = answer;
+    },
+    ...fake,
+  };
 }
