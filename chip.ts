@@ -12,7 +12,7 @@ export const STATUS_KEY = "status";
 
 const NEEDS_NEWER: Decoration = {
   key: STATUS_KEY,
-  icon: "link",
+  icon: "whatsapp",
   label: "WhatsApp needs a newer prifly",
   tone: "muted",
   details: [
@@ -53,7 +53,7 @@ export function statusChip(wa: WhatsApp): Decoration {
   const unseen = wa.linked ? (wa.store?.totalUnseen() ?? 0) : 0;
   return {
     key: STATUS_KEY,
-    icon: "link",
+    icon: "whatsapp",
     label: unseen > 0 ? `${label} (${unseen})` : label,
     tone,
     details: [
@@ -81,7 +81,7 @@ export function chatChips(wa: WhatsApp): Record<string, Decoration[]> {
     bySession[sessionId] = [
       {
         key: chatKey(jid),
-        icon: "link",
+        icon: "whatsapp",
         label: `WhatsApp: ${name}${unseen > 0 ? ` (${unseen})` : ""}`,
         tone: unseen > 0 ? "info" : "muted",
         details: [

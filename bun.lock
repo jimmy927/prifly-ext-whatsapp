@@ -9,7 +9,7 @@
       },
       "devDependencies": {
         "@biomejs/biome": "^2.5.14",
-        "@prifly/extension-api": "git+ssh://git@github.com/jimmy927/prifly-extension-api.git#v0.3.0",
+        "@prifly/extension-api": "git+ssh://git@github.com/jimmy927/prifly-extension-api.git#v0.5.0",
         "@types/bun": "^1.1.14",
         "typescript": "^7.0.2",
       },
@@ -108,7 +108,7 @@
 
     "@pinojs/redact": ["@pinojs/redact@0.4.0", "", {}, "sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg=="],
 
-    "@prifly/extension-api": ["@prifly/extension-api@git+ssh://git@github.com/jimmy927/prifly-extension-api.git#3644487a44483243ba3bbd20c3bb09eef881b752", {}, "3644487a44483243ba3bbd20c3bb09eef881b752"],
+    "@prifly/extension-api": ["@prifly/extension-api@git+ssh://git@github.com/jimmy927/prifly-extension-api.git#b11b4104fab2cfd143397559771edcaf20547e87", {}, "b11b4104fab2cfd143397559771edcaf20547e87"],
 
     "@protobufjs/aspromise": ["@protobufjs/aspromise@1.1.2", "", {}, "sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ=="],
 

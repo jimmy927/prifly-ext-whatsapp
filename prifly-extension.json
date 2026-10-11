@@ -20,7 +20,7 @@
     {
       "id": "chat",
       "label": "From a WhatsApp chat…",
-      "icon": "link",
+      "icon": "whatsapp",
       "description": "Start a session from one of your WhatsApp chats, with the recent messages and pictures. Linking WhatsApp starts here too.",
       "searchPlaceholder": "Filter chats by name or number…"
     }
