@@ -2,9 +2,9 @@
 # the copyright assignment to The Startup Factory AB. The bot comments on the
 # PR, the author replies with the sign sentence, and the signature is committed
 # to signatures/version1/cla.json on the unprotected `cla-signatures` branch,
-# so master's branch protection never has to let the bot through.
+# so main's branch protection never has to let the bot through.
 #
-# pull_request_target runs this workflow from master, never from the PR's own
+# pull_request_target runs this workflow from main, never from the PR's own
 # code, so a fork cannot change what the check does.
 
 name: CLA
