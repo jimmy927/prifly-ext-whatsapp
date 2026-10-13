@@ -1,6 +1,7 @@
 {
   "name": "prifly-ext-whatsapp",
   "private": true,
+  "license": "FSL-1.1-ALv2",
   "type": "module",
   "description": "A prifly extension: your own WhatsApp as a linked device, read in sessions and answered only with your approval.",
   "scripts": {
