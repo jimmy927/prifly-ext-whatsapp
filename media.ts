@@ -41,13 +41,15 @@ export type MediaTarget = {
 /**
  * Saves the media of `messages` into `folder`; a file already there is reused.
  * Returns where each message's media is, by message id. A file that cannot be
- * fetched (expired on WhatsApp's servers, too big) is left out and logged.
+ * fetched (expired on WhatsApp's servers, too big) is left out and logged,
+ * and its error put in `failed` by message id when given.
  */
 export async function saveMedia(
   target: MediaTarget,
   folder: string,
   messages: readonly StoredMessage[],
   most = 20,
+  failed?: Map<string, string>,
 ): Promise<Map<string, string>> {
   const saved = new Map<string, string>();
   let fetched = 0;
@@ -66,10 +68,9 @@ export async function saveMedia(
       writeFileSync(path, bytes, { mode: 0o600 });
       saved.set(message.id, path);
     } catch (caught) {
-      target.log("media_failed", {
-        id: message.id,
-        message: caught instanceof Error ? caught.message : String(caught),
-      });
+      const why = caught instanceof Error ? caught.message : String(caught);
+      target.log("media_failed", { id: message.id, message: why });
+      failed?.set(message.id, why);
     }
   }
   return saved;

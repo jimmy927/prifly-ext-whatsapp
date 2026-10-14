@@ -1,11 +1,13 @@
 /**
  * A fake of prifly's `api` for this extension's tests: everything it is asked
- * to show, log, register, ask or pair is kept to look at, `api.secrets` is a
- * map, and `api.pair` is a dialog the test can type a phone number into or
+ * to show, flag, log, register, confirm, put on its status line or pair is
+ * kept to look at, `api.secrets` is a map, `api.confirm` answers what the test
+ * says, and `api.pair` is a dialog the test can type a phone number into or
  * cancel.
  */
 
 import type {
+  ConfirmSpec,
   Decoration,
   DialogSpec,
   ExtensionApi,
@@ -72,17 +74,32 @@ export type FakeApi = {
     args: Record<string, unknown>,
     options?: { scratchpad?: string | null; signal?: AbortSignal },
   ) => Promise<string>;
+  /** Every `api.show` call: the extension makes none. */
   shown: { bySession: Record<string, Decoration[]>; statusBar: Decoration[] }[];
+  /** Every `api.flag` call: the extension makes none. */
+  flags: unknown[];
   notices: { text: string; tone: string | undefined }[];
   logs: { event: string; fields: Record<string, unknown> | undefined }[];
   secrets: Map<string, string>;
   pairs: FakePair[];
   dialogs: DialogSpec[];
-  /** What the next `api.dialog` answers: the edited text, or null for Cancel. */
-  answerDialog: (answer: string | null) => void;
+  /** Every confirm card the extension showed, in order. */
+  confirms: ConfirmSpec[];
+  /** Every status line the extension set, in order. */
+  statuses: string[];
+  /** What `api.confirm` answers from now on: true for Confirm, false for Cancel, or a function of the card. */
+  answerConfirm: (answer: boolean | ((spec: ConfirmSpec) => boolean)) => void;
 };
 
-export const ALL_FEATURES = ["settings", "tool-scratchpad", "secrets", "pair-dialog", "open-url"];
+export const ALL_FEATURES = [
+  "settings",
+  "tool-scratchpad",
+  "secrets",
+  "pair-dialog",
+  "open-url",
+  "confirm",
+  "status",
+];
 
 function fakePair(spec: PairSpec): { pair: FakePair; handle: PairHandle } {
   const phones = new Phones();
@@ -122,16 +139,19 @@ export function fakeApi(
   options: { settings?: SettingValues; folder?: string; features?: string[] } = {},
 ): FakeApi {
   let tools: ExtensionTool[] = [];
-  let dialogAnswer: string | null = null;
+  let confirmAnswer: boolean | ((spec: ConfirmSpec) => boolean) = false;
   const secrets = new Map<string, string>();
   const features = options.features ?? ALL_FEATURES;
-  const fake: Omit<FakeApi, "api" | "tools" | "callTool" | "answerDialog"> = {
+  const fake: Omit<FakeApi, "api" | "tools" | "callTool" | "answerConfirm"> = {
     shown: [],
+    flags: [],
     notices: [],
     logs: [],
     secrets,
     pairs: [],
     dialogs: [],
+    confirms: [],
+    statuses: [],
   };
   const api: ExtensionApi = {
     features,
@@ -144,7 +164,7 @@ export function fakeApi(
     },
     show: (bySession, statusBar) => void fake.shown.push({ bySession, statusBar }),
     snoozeOptions: () => undefined,
-    flag: () => undefined,
+    flag: (launchId, flag) => void fake.flags.push({ launchId, flag }),
     notify: (text, notifyOptions) => void fake.notices.push({ text, tone: notifyOptions?.tone }),
     openUrl: async () => true,
     machines: { report: () => undefined },
@@ -161,9 +181,18 @@ export function fakeApi(
     snooze: () => undefined,
     dialog: (async (spec: DialogSpec) => {
       fake.dialogs.push(spec);
-      return dialogAnswer;
+      return null;
     }) as ExtensionApi["dialog"],
   };
+  if (features.includes("confirm")) {
+    api.confirm = async (spec) => {
+      fake.confirms.push(spec);
+      return typeof confirmAnswer === "function" ? confirmAnswer(spec) : confirmAnswer;
+    };
+  }
+  if (features.includes("status")) {
+    api.status = (text) => void fake.statuses.push(text);
+  }
   if (features.includes("secrets")) {
     api.secrets = {
       get: async (key) => secrets.get(key) ?? null,
@@ -200,8 +229,8 @@ export function fakeApi(
     api,
     tools: () => tools,
     callTool,
-    answerDialog: (answer) => {
-      dialogAnswer = answer;
+    answerConfirm: (answer) => {
+      confirmAnswer = answer;
     },
     ...fake,
   };

@@ -3,15 +3,19 @@
  * messages, chats and contacts. Nothing here talks to WhatsApp.
  */
 
-import { parseMessage, seconds } from "./message";
+import { parseMessage, type StoredMessage, seconds } from "./message";
 import type { MessageStore } from "./store";
 import type { Codec, RawChat, RawContact, RawMessage, WaSocket } from "./types";
 
 export type IngestHooks = {
-  /** Something changed that a chip may show. */
+  /** Chats, contacts or messages changed: what the status line counts. */
   changed(): void;
-  /** A history sync arrived: what `whatsapp_thread` waits for. */
-  history(): void;
+  /**
+   * A history sync arrived, with its messages as parsed: what `whatsapp_thread`
+   * and `whatsapp_export` wait for. Given before the store is pruned, so an
+   * export sees messages older than the store keeps.
+   */
+  history(messages: StoredMessage[]): void;
   log(event: string, fields?: Record<string, string | number | boolean | null>): void;
 };
 
@@ -45,11 +49,15 @@ function storeMessages(
   store: MessageStore,
   messages: RawMessage[],
   incoming: boolean,
-): void {
+): StoredMessage[] {
+  const stored: StoredMessage[] = [];
   for (const raw of messages) {
     const message = parseMessage(raw, context.codec.stringify);
-    if (message !== null) store.upsertMessage(message, incoming && !message.fromMe);
+    if (message === null) continue;
+    store.upsertMessage(message, incoming && !message.fromMe);
+    stored.push(message);
   }
+  return stored;
 }
 
 /** Subscribes to `sock`'s events. A handler that throws is logged, never raised into the socket. */
@@ -75,8 +83,7 @@ export function ingest(sock: WaSocket, context: Context): void {
     guard("messaging-history.set", (store, data) => {
       for (const chat of data.chats) storeChat(store, chat);
       for (const contact of data.contacts) storeContact(store, contact);
-      storeMessages(context, store, data.messages, false);
-      context.hooks.history();
+      context.hooks.history(storeMessages(context, store, data.messages, false));
     }),
   );
   sock.ev.on(

@@ -1,8 +1,8 @@
 {
   "id": "whatsapp",
   "name": "WhatsApp",
-  "description": "Your own WhatsApp as a linked device: sessions can read your chats and draft replies that are sent only when you click Send, and a session can start from a chat.",
-  "version": "0.1.0",
+  "description": "Your own WhatsApp as a linked device: sessions read and export your chats, see what is new, save media, and send messages and files that go out only when you confirm them on a card.",
+  "version": "0.2.0",
   "main": "index.ts",
   "prompt": "prompt.md",
   "settings": [
@@ -14,15 +14,6 @@
       "default": 30,
       "min": 1,
       "max": 365
-    }
-  ],
-  "launch": [
-    {
-      "id": "chat",
-      "label": "From a WhatsApp chat…",
-      "icon": "whatsapp",
-      "description": "Start a session from one of your WhatsApp chats, with the recent messages and pictures. Linking WhatsApp starts here too.",
-      "searchPlaceholder": "Filter chats by name or number…"
     }
   ]
 }

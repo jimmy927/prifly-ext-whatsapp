@@ -8,23 +8,30 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Decoration, LaunchBoard } from "@prifly/extension-api";
-import { activate, choices, launch } from "../index";
+import { activate } from "../index";
 import type { Clock } from "../pacing";
-import type { Codec, RawMessage, Runtime, SocketOptions, WaEvents, WaSocket } from "../types";
+import type {
+  Codec,
+  OutgoingContent,
+  RawMessage,
+  Runtime,
+  SocketOptions,
+  WaEvents,
+  WaSocket,
+} from "../types";
 import { type FakeApi, fakeApi } from "./fake-api";
 
-/** What the board answers for `query`, as a board whatever it returned. */
-export function boardOf(query: string): LaunchBoard {
-  const offered = choices("chat", query);
-  return Array.isArray(offered) ? { columns: [], items: offered } : offered;
-}
-
-/** Time the test moves by hand, or (with `auto`) that jumps ahead as soon as something waits on it. */
+/**
+ * Time the test moves by hand, or (with `auto`) that jumps ahead as soon as
+ * something waits on it for up to `autoUpTo`. Longer waits, such as the status
+ * line's 15 minutes, still wait for `advance`, so they do not move time under
+ * a test that counts seconds.
+ */
 export class FakeClock implements Clock {
   time = 1_800_000_000_000;
   next = 0.5;
   auto = false;
+  autoUpTo = 60_000;
   readonly waits: number[] = [];
   private timers: { at: number; run: () => void; live: boolean }[] = [];
 
@@ -39,7 +46,7 @@ export class FakeClock implements Clock {
   setTimer(run: () => void, ms: number): () => void {
     this.waits.push(ms);
     const timer = { at: this.time + ms, run, live: true };
-    if (this.auto) {
+    if (this.auto && ms <= this.autoUpTo) {
       queueMicrotask(() => {
         if (!timer.live) return;
         this.time = Math.max(this.time, timer.at);
@@ -80,7 +87,13 @@ export class FakeSocket implements WaSocket {
   };
   /** Everything called, in order, e.g. "presence:composing". */
   readonly calls: string[] = [];
-  readonly sent: { jid: string; text: string; quoted: RawMessage | undefined }[] = [];
+  /** Each send: `text` is the text or the caption, `content` all of it. */
+  readonly sent: {
+    jid: string;
+    text: string;
+    quoted: RawMessage | undefined;
+    content: OutgoingContent;
+  }[] = [];
   readonly pairingCodes: string[] = [];
   readonly historyRequests: number[] = [];
   ended = false;
@@ -101,14 +114,15 @@ export class FakeSocket implements WaSocket {
 
   async sendMessage(
     jid: string,
-    content: { text: string },
+    content: OutgoingContent,
     options?: { quoted?: RawMessage },
   ): Promise<RawMessage | undefined> {
     this.calls.push("send");
-    this.sent.push({ jid, text: content.text, quoted: options?.quoted });
+    const text = "text" in content ? content.text : "caption" in content ? content.caption : "";
+    this.sent.push({ jid, text: text ?? "", quoted: options?.quoted, content });
     return {
       key: { remoteJid: jid, id: `SENT${this.sent.length}`, fromMe: true },
-      message: { conversation: content.text },
+      message: { conversation: text || "[file]" },
       messageTimestamp: 1_800_000_000,
     };
   }
@@ -119,9 +133,17 @@ export class FakeSocket implements WaSocket {
     return "ABCD-EFGH";
   }
 
-  async fetchMessageHistory(count: number, _key: unknown, oldest: number): Promise<string> {
+  /** The key each history request paged back from. */
+  readonly historyKeys: NonNullable<RawMessage["key"]>[] = [];
+
+  async fetchMessageHistory(
+    count: number,
+    key: NonNullable<RawMessage["key"]>,
+    oldestMs: number,
+  ): Promise<string> {
     this.calls.push("history");
-    this.historyRequests.push(count, oldest);
+    this.historyRequests.push(count, oldestMs);
+    this.historyKeys.push(key);
     this.onHistoryRequest();
     return "request";
   }
@@ -169,12 +191,10 @@ export type Harness = {
   /** The newest socket. */
   sock: () => FakeSocket;
   stop: () => void;
-  /** How the Link WhatsApp board says the link stands: its heading over the chats, or its one row. */
-  standing: () => string;
-  /** Every status bar the extension ever showed: always empty. */
-  statusBars: () => Decoration[][];
-  /** Picks a row or button of the board (link, unlink, pause, resume): what it answers. */
-  press: (actionId: string) => Promise<string | undefined>;
+  /** The status line the extension set last. */
+  status: () => string;
+  /** Calls whatsapp_link with `action` (link, unlink, pause, resume): what it answers. */
+  press: (action: string) => Promise<string>;
 };
 
 export async function start(
@@ -213,12 +233,8 @@ export async function start(
       return last;
     },
     stop,
-    standing: () => {
-      const [first] = boardOf("").items;
-      return first?.group || (first?.title ?? "");
-    },
-    statusBars: () => fake.shown.map((shown) => shown.statusBar),
-    press: async (key) => (await launch("chat", key)).message,
+    status: () => fake.statuses.at(-1) ?? "",
+    press: (action) => fake.callTool("whatsapp_link", { action }),
   };
 }
 

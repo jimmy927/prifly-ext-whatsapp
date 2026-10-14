@@ -23,14 +23,25 @@ async function linked(): Promise<Harness> {
 }
 
 describe("not linked", () => {
-  test("every tool says how to link", async () => {
+  test("every tool but whatsapp_link says to call whatsapp_link", async () => {
     const h = await start();
     running = h;
-    for (const name of ["whatsapp_chats", "whatsapp_thread", "whatsapp_send"]) {
-      await expect(h.fake.callTool(name, { chat: "x", text: "y" })).rejects.toThrow(
-        "WhatsApp is not linked: pick Link WhatsApp…",
-      );
+    const names = h.fake.tools().map((tool) => tool.name);
+    expect(names.sort()).toEqual([
+      "whatsapp_chats",
+      "whatsapp_export",
+      "whatsapp_link",
+      "whatsapp_media",
+      "whatsapp_new",
+      "whatsapp_send",
+      "whatsapp_thread",
+    ]);
+    for (const name of names.filter((each) => each !== "whatsapp_link")) {
+      await expect(
+        h.fake.callTool(name, { chat: "46700000001@s.whatsapp.net", text: "y", id: "M1" }),
+      ).rejects.toThrow("WhatsApp is not linked: call whatsapp_link to link it.");
     }
+    expect(h.fake.confirms).toHaveLength(0);
   });
 });
 
@@ -56,7 +67,7 @@ describe("whatsapp_thread", () => {
     expect(thread.indexOf("first")).toBeGreaterThan(-1);
     expect(thread.indexOf("first")).toBeLessThan(thread.indexOf("second"));
     expect(thread.indexOf("second")).toBeLessThan(thread.indexOf("third"));
-    expect(thread).toContain("**Me:** second");
+    expect(thread).toContain("**Me:** second · id M2");
   });
 
   test("a picture is saved under the session's scratchpad and its path returned", async () => {
@@ -130,7 +141,8 @@ describe("whatsapp_thread", () => {
       });
     };
     const thread = await h.fake.callTool("whatsapp_thread", { chat: ANNA, limit: 5 });
-    expect(h.sock().historyRequests[0]).toBe(50);
+    // 50 messages older than the oldest held, whose time goes in milliseconds.
+    expect(h.sock().historyRequests).toEqual([50, 1_799_999_940_000]);
     expect(thread).toContain("older one");
     // A second read within 10 s does not ask again.
     await h.fake.callTool("whatsapp_thread", { chat: ANNA, limit: 5 });
@@ -148,97 +160,129 @@ describe("whatsapp_thread", () => {
   });
 });
 
-describe("whatsapp_send", () => {
-  test("cancelled: nothing is sent", async () => {
+const incoming = (jid: string, id: string, text: string, ts: number) => ({
+  key: { remoteJid: jid, id, fromMe: false },
+  message: { conversation: text },
+  messageTimestamp: ts,
+  pushName: "Someone",
+});
+
+describe("whatsapp_new", () => {
+  test("returns only messages newer than the last call, grouped per chat, and advances", async () => {
     const h = await linked();
-    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
-    h.fake.answerDialog(null);
-    const answer = await h.fake.callTool("whatsapp_send", { chat: "Anna", text: "hello" });
-    expect(answer).toBe("Not sent: the reader cancelled.");
-    expect(h.sock().sent).toHaveLength(0);
-    const dialog = h.fake.dialogs[0];
-    expect(dialog?.title).toBe("Send to Anna on WhatsApp");
-    expect(dialog?.confirm).toBe("Send");
-    expect(dialog?.text).toBe("hello");
-    expect(dialog?.sessionId).toBe("fake-session");
-    expect(dialog?.description).toContain("hej");
+    const now = Math.floor(h.clock.now() / 1000);
+    h.sock().emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        incoming(ANNA, "A1", "first from Anna", now - 100),
+        incoming(GROUP, "G1", "first in the group", now - 90),
+        incoming(ANNA, "A2", "second from Anna", now - 80),
+        // Older than a day: not in the first look.
+        incoming(ANNA, "OLD", "last week", now - 7 * 86_400),
+      ],
+    });
+    h.clock.advance(15 * 60_000);
+    expect(h.status()).toContain("· 4 unread");
+    const first = await h.fake.callTool("whatsapp_new", {});
+    expect(first).toStartWith("3 new WhatsApp messages in 2 chats in the last 24 hours.");
+    // Named by the name they write under, as no chat or contact name is known.
+    expect(first).toContain("## Someone (46700000001@s.whatsapp.net) · 2 new");
+    expect(first.indexOf("first from Anna")).toBeLessThan(first.indexOf("second from Anna"));
+    expect(first).toContain("first in the group");
+    expect(first).not.toContain("last week");
+    // Read here: the status line's unread count drops when it next refreshes.
+    h.clock.advance(15 * 60_000);
+    expect(h.status()).toContain("· 0 unread");
+
+    const none = await h.fake.callTool("whatsapp_new", {});
+    expect(none).toStartWith("No new WhatsApp messages since");
+
+    h.sock().emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        // The same second as the newest already returned, but another message.
+        incoming(ANNA, "A3", "same second", now - 80),
+        incoming(ANNA, "A4", "later still", now - 10),
+        // Mine: never "new".
+        {
+          ...incoming(ANNA, "ME1", "from me", now - 5),
+          key: { remoteJid: ANNA, id: "ME1", fromMe: true },
+        },
+      ],
+    });
+    const second = await h.fake.callTool("whatsapp_new", {});
+    expect(second).toStartWith("2 new WhatsApp messages in 1 chats since");
+    expect(second).toContain("same second");
+    expect(second).toContain("later still");
+    expect(second).not.toContain("second from Anna");
+    expect(second).not.toContain("from me");
+    expect(await h.fake.callTool("whatsapp_new", {})).toStartWith("No new WhatsApp messages");
   });
 
-  test("confirmed: presence updates, then exactly one send of the edited text", async () => {
+  test("the cursor survives a restart, and a limit leaves the rest for the next call", async () => {
     const h = await linked();
-    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
-    h.fake.answerDialog("hello, edited");
-    const answer = await h.fake.callTool("whatsapp_send", { chat: "Anna", text: "hello" });
-    const calls = h.sock().calls.filter((call) => call !== "end");
-    expect(calls.slice(-4)).toEqual([
-      `subscribe:${ANNA}`,
-      `presence:composing:${ANNA}`,
-      `presence:paused:${ANNA}`,
-      "send",
-    ]);
-    expect(h.sock().sent).toEqual([{ jid: ANNA, text: "hello, edited", quoted: undefined }]);
-    expect(answer).toContain("Message id: SENT1");
-    // "composing" lasts about 35 ms a character.
-    expect(h.clock.waits).toContain("hello, edited".length * 35);
+    const now = Math.floor(h.clock.now() / 1000);
+    h.sock().emit("messages.upsert", {
+      type: "notify",
+      messages: [1, 2, 3].map((n) => incoming(ANNA, `N${n}`, `message ${n}`, now - 100 + n)),
+    });
+    const some = await h.fake.callTool("whatsapp_new", { limit: 2 });
+    expect(some).toContain("message 2");
+    expect(some).not.toContain("message 3");
+    expect(some).toContain("More new messages remain");
+    const state = JSON.parse(readFileSync(join(h.folder, "state.json"), "utf8"));
+    expect(state.newCursor.ts).toBe(now - 98);
+    const rest = await h.fake.callTool("whatsapp_new", {});
+    expect(rest).toContain("message 3");
+    expect(rest).not.toContain("message 2");
   });
+});
 
-  test("a group is read-only", async () => {
+describe("whatsapp_media", () => {
+  test("saves one message's media and returns its path", async () => {
     const h = await linked();
-    seedChat(h.sock(), GROUP, "The group", ["hi all"]);
-    await expect(h.fake.callTool("whatsapp_send", { chat: GROUP, text: "hello" })).rejects.toThrow(
-      "groups are read-only",
+    h.sock().emit("messages.upsert", {
+      type: "append",
+      messages: [
+        {
+          key: { remoteJid: ANNA, id: "DOC1", fromMe: false },
+          message: {
+            documentMessage: { mimetype: "application/pdf", fileLength: 4, fileName: "a.pdf" },
+          },
+          messageTimestamp: 1_799_999_000,
+        },
+      ],
+    });
+    const scratchpad = mkdtempSync(join(tmpdir(), "wa-scratch-"));
+    const answer = await h.fake.callTool(
+      "whatsapp_media",
+      { chat: ANNA, id: "DOC1" },
+      { scratchpad },
     );
-    expect(h.fake.dialogs).toHaveLength(0);
-    expect(h.sock().sent).toHaveLength(0);
-    // ...but readable.
-    expect(await h.fake.callTool("whatsapp_thread", { chat: GROUP })).toContain("hi all");
+    const path = join(scratchpad, "whatsapp", "46700000001_s.whatsapp.net", "1799999000-DOC1.pdf");
+    expect(answer).toBe(`Saved the document of message DOC1 to ${path}`);
+    expect(existsSync(path)).toBe(true);
   });
 
-  test("no first contact: a chat with no stored messages is refused before the reader is asked", async () => {
+  test("a download that fails says why", async () => {
     const h = await linked();
-    await expect(
-      h.fake.callTool("whatsapp_send", { chat: "+46 70 999 99 99", text: "hello" }),
-    ).rejects.toThrow("never starts a conversation");
-    expect(h.fake.dialogs).toHaveLength(0);
-  });
-
-  test("paused: refused before the reader is asked", async () => {
-    const h = await linked();
-    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
-    await h.press("pause");
-    await expect(h.fake.callTool("whatsapp_send", { chat: "Anna", text: "x" })).rejects.toThrow(
-      "paused",
+    h.sock().emit("messages.upsert", {
+      type: "append",
+      messages: [
+        {
+          key: { remoteJid: ANNA, id: "IMG1", fromMe: false },
+          message: { imageMessage: { mimetype: "image/png", fileLength: 4 } },
+          messageTimestamp: 1_799_999_000,
+        },
+      ],
+    });
+    h.sock().failDownload = true;
+    await expect(h.fake.callTool("whatsapp_media", { chat: ANNA, id: "IMG1" })).rejects.toThrow(
+      "Could not save the image of message IMG1: gone from the server",
     );
-    expect(h.fake.dialogs).toHaveLength(0);
-  });
-
-  test("an empty edited draft is not sent", async () => {
-    const h = await linked();
-    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
-    h.fake.answerDialog("   ");
-    expect(await h.fake.callTool("whatsapp_send", { chat: "Anna", text: "x" })).toBe(
-      "Not sent: the message was empty.",
+    seedChat(h.sock(), ANNA, "Anna", ["just text"]);
+    await expect(h.fake.callTool("whatsapp_media", { chat: ANNA, id: "M1" })).rejects.toThrow(
+      "carries no picture or file",
     );
-    expect(h.sock().sent).toHaveLength(0);
-  });
-
-  test("reply_to quotes the stored message", async () => {
-    const h = await linked();
-    seedChat(h.sock(), ANNA, "Anna", ["question?"]);
-    h.fake.answerDialog("answer");
-    await h.fake.callTool("whatsapp_send", { chat: "Anna", text: "answer", reply_to: "M1" });
-    expect(h.sock().sent[0]?.quoted?.key?.id).toBe("M1");
-  });
-
-  test("a second send waits at least 20 s after the first", async () => {
-    const h = await linked();
-    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
-    h.fake.answerDialog("one");
-    await h.fake.callTool("whatsapp_send", { chat: "Anna", text: "one" });
-    const sentAt = h.clock.time;
-    h.fake.answerDialog("two");
-    await h.fake.callTool("whatsapp_send", { chat: "Anna", text: "two" });
-    expect(h.sock().sent.map((each) => each.text)).toEqual(["one", "two"]);
-    expect(h.clock.time - sentAt).toBeGreaterThanOrEqual(20_000);
   });
 });

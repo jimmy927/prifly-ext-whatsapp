@@ -1,7 +1,7 @@
 /**
  * The link to the reader's WhatsApp: connecting, the pairing dialog,
  * reconnecting, unlinking, and sending through the pacing queue. One instance
- * per activation; the chip, the tools and the launcher all talk to it.
+ * per activation; the tools and the status line talk to it.
  */
 
 import type { ExtensionApi, ExtensionSecretsApi, PairHandle } from "@prifly/extension-api";
@@ -9,16 +9,25 @@ import { type AuthStore, clearAuth, meOf, openAuthStore } from "./auth-store";
 import { ingest } from "./ingest";
 import { LINKED_SHOWN_MS, openPairDialog, phoneDigits } from "./link";
 import type { MediaTarget } from "./media";
-import { digitsOf, parseMessage } from "./message";
+import { digitsOf, parseMessage, type StoredMessage } from "./message";
 import { backoffMs, type Clock, HistoryLimiter, SendQueue, sleep, typingMs } from "./pacing";
 import { loadState, type State, saveState } from "./state";
 import { MessageStore } from "./store";
-import type { ConnectionUpdate, RawMessage, Runtime, WaSocket } from "./types";
+import type { ConnectionUpdate, OutgoingContent, RawMessage, Runtime, WaSocket } from "./types";
 
 export type LinkState = "unlinked" | "linking" | "connecting" | "connected" | "reconnecting";
 
-export const NOT_LINKED =
-  "WhatsApp is not linked: pick Link WhatsApp… in the launcher From a WhatsApp chat…";
+export const NOT_LINKED = "WhatsApp is not linked: call whatsapp_link to link it.";
+
+/** A waiter for the next history sync; `accept` picks the batch it wants. */
+type HistoryWaiter = {
+  accept: (messages: StoredMessage[]) => boolean;
+  arrive: (messages: StoredMessage[]) => void;
+};
+
+/** The text a send carries, or its caption: what "composing" is timed by. */
+const typedText = (content: OutgoingContent): string =>
+  "text" in content ? content.text : "caption" in content ? (content.caption ?? "") : "";
 
 const LOGGED_OUT = 401;
 const RESTART_REQUIRED = 515;
@@ -37,7 +46,7 @@ export class WhatsApp {
   state: LinkState = "unlinked";
   /** Our own number, digits only, once known. */
   number: string | null = null;
-  /** The phone ended the link, and the reader has not linked again: the board says so. */
+  /** The phone ended the link, and the reader has not linked again: the status line says so. */
   dropped = false;
   data: State;
   store: MessageStore | null = null;
@@ -45,8 +54,11 @@ export class WhatsApp {
   readonly history: HistoryLimiter;
   /** Chats the phone had nothing older for when asked: not asked again until the link is renewed. */
   readonly exhausted = new Set<string>();
-  /** Called whenever something a session chip or the board shows may have changed. */
-  onChange: () => void = () => undefined;
+  /**
+   * Called whenever what the status line says may have changed: `linkChanged`
+   * for the link's state or the pause, false for new chats and messages.
+   */
+  onChange: (linkChanged: boolean) => void = () => undefined;
 
   private sock: WaSocket | null = null;
   private auth: AuthStore | null = null;
@@ -56,7 +68,7 @@ export class WhatsApp {
   private pairing: PairHandle | null = null;
   private lastQr: string | null = null;
   private pendingPhone: string | null = null;
-  private historyWaiters: (() => void)[] = [];
+  private historyWaiters: HistoryWaiter[] = [];
 
   readonly api: ExtensionApi;
   readonly clock: Clock;
@@ -94,10 +106,10 @@ export class WhatsApp {
     this.connect();
   }
 
-  /** Opens the pairing dialog and starts a fresh link. */
-  async link(): Promise<void> {
+  /** Opens the pairing dialog (over `sessionId` when given) and starts a fresh link. */
+  async link(sessionId?: string): Promise<void> {
     if (this.linked || this.pairing !== null) return;
-    const handle = openPairDialog(this.api);
+    const handle = openPairDialog(this.api, sessionId);
     this.dropped = false;
     if (handle === null) throw new Error("This prifly cannot show the pairing dialog.");
     this.pairing = handle;
@@ -147,17 +159,16 @@ export class WhatsApp {
     };
   }
 
-  /** The session `sessionId` was started from the chat `jid`. */
-  rememberSession(sessionId: string, jid: string): void {
-    this.data.sessions[sessionId] = jid;
-    saveState(this.api.folder, this.data);
-    this.onChange();
-  }
-
   setPaused(paused: boolean): void {
     this.data.paused = paused;
     saveState(this.api.folder, this.data);
-    this.onChange();
+    this.onChange(true);
+  }
+
+  /** Remembers how far `whatsapp_new` has read. */
+  saveNewCursor(cursor: State["newCursor"]): void {
+    this.data.newCursor = cursor;
+    saveState(this.api.folder, this.data);
   }
 
   /** The store, or the reason there is none. */
@@ -174,57 +185,78 @@ export class WhatsApp {
     return this.sock;
   }
 
-  /** Resolves true when a history sync arrives, false after `ms`. */
-  waitForHistory(ms: number): Promise<boolean> {
+  /**
+   * Resolves with the messages of the next history sync that `accept` takes
+   * (any sync when left out), or null after `ms`.
+   */
+  waitForHistory(
+    ms: number,
+    accept: (messages: StoredMessage[]) => boolean = () => true,
+  ): Promise<StoredMessage[] | null> {
     return new Promise((resolve) => {
-      const done = (arrived: boolean) => () => {
-        this.historyWaiters = this.historyWaiters.filter((waiter) => waiter !== arrive);
+      const done = (messages: StoredMessage[] | null) => {
+        this.historyWaiters = this.historyWaiters.filter((each) => each !== waiter);
         cancel();
-        resolve(arrived);
+        resolve(messages);
       };
-      const arrive = done(true);
-      const cancel = this.clock.setTimer(done(false), ms);
-      this.historyWaiters.push(arrive);
+      const waiter: HistoryWaiter = { accept, arrive: done };
+      const cancel = this.clock.setTimer(() => done(null), ms);
+      this.historyWaiters.push(waiter);
     });
+  }
+
+  /** Waits until the history limiter lets a request go, and counts it. */
+  async historySlot(): Promise<void> {
+    for (;;) {
+      const wait = this.history.waitMs();
+      if (wait > 0) await sleep(this.clock, wait);
+      if (this.history.take()) return;
+    }
   }
 
   /** Throws, with the reason, if a send would be refused now: paused, or a cap reached. */
   preflightSend(): void {
     if (this.data.paused)
-      throw new Error("Not sent: sending is paused; resume it on the Link WhatsApp board.");
+      throw new Error(
+        'Not sent: sending is paused; whatsapp_link with action "resume" turns it back on.',
+      );
     this.queue.check();
   }
 
   /**
-   * Queues one text for `jid` through the pacing queue; `sent` resolves with
+   * Queues one message for `jid` through the pacing queue; `sent` resolves with
    * the message id. Throws, with the reason, if sending is paused or a cap is reached.
    */
   queueSend(
     jid: string,
-    text: string,
+    content: OutgoingContent,
     quoted?: RawMessage,
   ): { etaMs: number; sent: Promise<string> } {
     this.preflightSend();
     const etaMs = this.queue.etaMs();
-    return { etaMs, sent: this.queue.enqueue(() => this.deliver(jid, text, quoted)) };
+    return { etaMs, sent: this.queue.enqueue(() => this.deliver(jid, content, quoted)) };
   }
 
-  private async deliver(jid: string, text: string, quoted?: RawMessage): Promise<string> {
+  private async deliver(
+    jid: string,
+    content: OutgoingContent,
+    quoted?: RawMessage,
+  ): Promise<string> {
     const sock = this.requireSocket();
     try {
       await sock.presenceSubscribe(jid);
       await sock.sendPresenceUpdate("composing", jid);
-      await sleep(this.clock, typingMs(text.length));
+      await sleep(this.clock, typingMs(typedText(content).length));
       await sock.sendPresenceUpdate("paused", jid);
     } catch (caught) {
       // Looking human is a courtesy; a failed presence update must not lose the reply.
       this.api.log("presence_failed", { message: messageOf(caught) });
     }
-    const result = await sock.sendMessage(jid, { text }, quoted === undefined ? {} : { quoted });
+    const result = await sock.sendMessage(jid, content, quoted === undefined ? {} : { quoted });
     const stored = result === undefined ? null : parseMessage(result, this.runtime.codec.stringify);
     if (stored !== null) this.store?.upsertMessage(stored);
     this.store?.markSeen(jid);
-    this.onChange();
+    this.onChange(false);
     return result?.key?.id ?? "";
   }
 
@@ -240,7 +272,7 @@ export class WhatsApp {
 
   private setState(state: LinkState): void {
     this.state = state;
-    this.onChange();
+    this.onChange(true);
   }
 
   private endSocket(): void {
@@ -264,8 +296,8 @@ export class WhatsApp {
       store: () => this.store,
       codec: this.runtime.codec,
       hooks: {
-        changed: () => this.onChange(),
-        history: () => this.historyArrived(),
+        changed: () => this.onChange(false),
+        history: (messages) => this.historyArrived(messages),
         log: this.api.log,
       },
     });
@@ -280,9 +312,12 @@ export class WhatsApp {
     });
   }
 
-  private historyArrived(): void {
+  private historyArrived(messages: StoredMessage[]): void {
+    // The waiters see the batch before the prune, which may drop its older messages from the store.
+    for (const waiter of [...this.historyWaiters]) {
+      if (waiter.accept(messages)) waiter.arrive(messages);
+    }
     this.prune();
-    for (const waiter of [...this.historyWaiters]) waiter();
   }
 
   private async onConnection(update: ConnectionUpdate): Promise<void> {
@@ -344,20 +379,18 @@ export class WhatsApp {
     this.pairing = null;
     await this.wipe();
     this.dropped = dialog === null;
-    this.onChange();
+    this.onChange(true);
     if (dialog !== null) {
       dialog.update({ qr: null, status: "WhatsApp refused the link. Close this and try again." });
       return;
     }
     this.api.notify(
-      "WhatsApp was unlinked on the phone. Pick Link WhatsApp… in the launcher From a WhatsApp chat… to link it again.",
-      {
-        tone: "warning",
-      },
+      "WhatsApp was unlinked on the phone. Ask a session to link WhatsApp again if you want it back.",
+      { tone: "warning" },
     );
   }
 
-  /** Forgets the link: secrets, stored messages, saved media, remembered sessions. */
+  /** Forgets the link: secrets, stored messages, saved media and exports, the whatsapp_new cursor. */
   private async wipe(): Promise<void> {
     this.generation++;
     this.cancelReconnect?.();
@@ -368,7 +401,7 @@ export class WhatsApp {
     this.store = null;
     this.auth = null;
     this.number = null;
-    this.data.sessions = {};
+    this.data.newCursor = null;
     this.exhausted.clear();
     saveState(this.api.folder, this.data);
     this.setState("unlinked");

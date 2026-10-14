@@ -54,19 +54,28 @@ export type WaEvents = {
   "contacts.update": RawContact[];
 };
 
+/** What one send carries: a text, or one file with an optional caption (audio has none). */
+export type OutgoingContent =
+  | { text: string }
+  | { image: Buffer; mimetype: string; caption?: string }
+  | { video: Buffer; mimetype: string; caption?: string }
+  | { audio: Buffer; mimetype: string }
+  | { document: Buffer; mimetype: string; fileName: string; caption?: string };
+
 export type WaSocket = {
   /** EventEmitter-like. */
   ev: { on<K extends keyof WaEvents>(event: K, handler: (data: WaEvents[K]) => void): unknown };
   sendMessage(
     jid: string,
-    content: { text: string },
+    content: OutgoingContent,
     options?: { quoted?: RawMessage },
   ): Promise<RawMessage | undefined>;
   requestPairingCode(digits: string): Promise<string>;
+  /** Asks the phone for `count` messages older than `oldestKey`; `oldestTimestampMs` is in milliseconds. */
   fetchMessageHistory(
     count: number,
     oldestKey: NonNullable<RawMessage["key"]>,
-    oldestTimestamp: number,
+    oldestTimestampMs: number,
   ): Promise<string>;
   presenceSubscribe(jid: string): Promise<void>;
   sendPresenceUpdate(presence: "composing" | "paused", jid?: string): Promise<void>;

@@ -1,0 +1,266 @@
+/**
+ * `whatsapp_send` and `whatsapp_media`. A send goes to one chat, a person or
+ * a group, by chat id: a text, or one local file with an optional caption.
+ * Every send first shows the reader a confirm card with the recipient and
+ * exactly what goes out, and nothing is sent unless they confirm; then it goes
+ * through the pacing queue (`pacing.ts`).
+ */
+
+import { readFileSync, statSync } from "node:fs";
+import { basename, extname } from "node:path";
+import type { ExtensionTool, ExtensionToolContext } from "@prifly/extension-api";
+import { MEDIA_LIMIT, saveMedia } from "./media";
+import { digitsOf, preview } from "./message";
+import { isGroupJid, isIgnoredJid, type MessageStore } from "./store";
+import { mediaFolder, resolveChat, text } from "./tools";
+import type { OutgoingContent, RawMessage } from "./types";
+import type { WhatsApp } from "./whatsapp";
+
+/** What a tool returns when the reader cancels its confirm card. */
+export const CANCELLED = "Not done: you cancelled";
+/** A send that would wait longer than this is reported as queued rather than awaited. */
+const AWAIT_SEND_MS = 90_000;
+/** The largest file sent: WhatsApp's own limit for media. */
+const MOST_FILE_BYTES = 100_000_000;
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".mp4": "video/mp4",
+  ".3gp": "video/3gpp",
+  ".mov": "video/quicktime",
+  ".ogg": "audio/ogg; codecs=opus",
+  ".opus": "audio/ogg; codecs=opus",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".csv": "text/csv",
+  ".zip": "application/zip",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+const PICTURES = ["image/jpeg", "image/png", "image/webp"];
+const VIDEOS = ["video/mp4", "video/3gpp", "video/quicktime"];
+
+type FileKind = "image" | "video" | "audio" | "document";
+
+/** How WhatsApp shows a file of `mime`: a picture, a video, a voice/audio clip, else a document. */
+export function kindOf(mime: string): FileKind {
+  const base = (mime.split(";")[0] ?? "").trim();
+  if (PICTURES.includes(base)) return "image";
+  if (VIDEOS.includes(base)) return "video";
+  if (base.startsWith("audio/")) return "audio";
+  return "document";
+}
+
+/** The chat a send goes to: a chat id (jid) or a phone number, never a name. */
+export function recipientOf(chat: string): string {
+  const wanted = chat.trim();
+  // One jid: a single word with one "@".
+  if (/^[^\s,;@]+@[^\s,;@]+$/.test(wanted)) return wanted;
+  const digits = wanted.replace(/\D/g, "");
+  if (digits.length >= 7 && /^[+\d\s()-]+$/.test(wanted)) return `${digits}@s.whatsapp.net`;
+  throw new Error(
+    "Not sent: whatsapp_send takes one chat id (see whatsapp_chats) or one phone number, not a name or a list.",
+  );
+}
+
+type FileToSend = { path: string; name: string; mime: string; kind: FileKind; bytes: number };
+
+function fileToSend(path: string, mime: string): FileToSend {
+  let bytes: number;
+  try {
+    const found = statSync(path);
+    if (!found.isFile()) throw new Error("not a file");
+    bytes = found.size;
+  } catch (caught) {
+    const why = caught instanceof Error ? caught.message : String(caught);
+    throw new Error(`Not sent: cannot read the file ${path}: ${why}`);
+  }
+  if (bytes > MOST_FILE_BYTES) {
+    throw new Error(`Not sent: ${path} is ${megabytes(bytes)}; WhatsApp takes at most 100 MB.`);
+  }
+  const type = mime || MIME_BY_EXTENSION[extname(path).toLowerCase()] || "application/octet-stream";
+  return { path, name: basename(path), mime: type, kind: kindOf(type), bytes };
+}
+
+const megabytes = (bytes: number): string => `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+/** What goes out, read from disk only once the reader has confirmed. */
+function contentOf(message: string, file: FileToSend | null): OutgoingContent {
+  if (file === null) return { text: message };
+  const data = readFileSync(file.path);
+  const caption = message === "" ? {} : { caption: message };
+  switch (file.kind) {
+    case "image":
+      return { image: data, mimetype: file.mime, ...caption };
+    case "video":
+      return { video: data, mimetype: file.mime, ...caption };
+    case "audio":
+      return { audio: data, mimetype: file.mime };
+    case "document":
+      return { document: data, mimetype: file.mime, fileName: file.name, ...caption };
+  }
+}
+
+/** Who the card names: "the group Family (…@g.us)", or "Anna (+46700000001)". */
+function recipientName(store: MessageStore, jid: string): string {
+  const name = store.nameOf(jid);
+  if (isGroupJid(jid)) return `the group ${name}`;
+  const number = `+${digitsOf(jid)}`;
+  return name === number ? number : `${name} (${number})`;
+}
+
+type Send = {
+  jid: string;
+  who: string;
+  message: string;
+  file: FileToSend | null;
+  quoted: { raw: RawMessage; line: string } | undefined;
+};
+
+/** The confirm card: who, and exactly what goes out. */
+function card(send: Send): { title: string; summary: string; details: string } {
+  const lines = [`To: ${send.who}`, `Chat id: ${send.jid}`];
+  if (send.quoted !== undefined) lines.push(`In reply to: ${send.quoted.line}`);
+  if (send.file === null) {
+    return {
+      title: "Send a WhatsApp message",
+      summary: `Send "${preview({ text: send.message, media: "" }, 120)}" to ${send.who}`,
+      details: [...lines, "", send.message].join("\n"),
+    };
+  }
+  const { file } = send;
+  lines.push(`File: ${file.path}`, `Sent as: ${file.kind}, ${file.mime}, ${megabytes(file.bytes)}`);
+  if (send.message !== "") lines.push("Caption:", send.message);
+  return {
+    title: "Send a file on WhatsApp",
+    summary: `Send ${file.name} to ${send.who}${send.message === "" ? "" : " with a caption"}`,
+    details: lines.join("\n"),
+  };
+}
+
+/** The quoted message for `reply_to`, or why there is none. */
+function quotedFor(wa: WhatsApp, store: MessageStore, jid: string, id: string): Send["quoted"] {
+  const found = store.message(jid, id);
+  if (found === null)
+    throw new Error(`Not sent: reply_to: no message ${id} in this chat. See whatsapp_thread.`);
+  const who = found.fromMe ? "Me" : found.senderName || store.nameOf(found.sender);
+  return {
+    raw: wa.mediaTarget().codec.parse(found.raw) as RawMessage,
+    line: `${who}: ${preview(found, 120)}`,
+  };
+}
+
+/** Everything a send is checked for before the reader is asked. */
+function prepare(wa: WhatsApp, args: Record<string, unknown>): Send {
+  const store = wa.requireStore();
+  const jid = recipientOf(text(args["chat"]));
+  if (isIgnoredJid(jid))
+    throw new Error("Not sent: status updates and channels cannot be sent to.");
+  if (store.messageCount(jid) === 0) {
+    throw new Error(
+      `Not sent: there are no earlier messages with ${jid}; prifly never starts a conversation.`,
+    );
+  }
+  const message = text(args["text"]).trim();
+  const path = text(args["file"]).trim();
+  const file = path === "" ? null : fileToSend(path, text(args["mime"]).trim());
+  if (file === null && message === "") throw new Error("Not sent: give a text, a file, or both.");
+  if (file?.kind === "audio" && message !== "") {
+    throw new Error("Not sent: audio carries no caption; send the text as a message of its own.");
+  }
+  const replyTo = text(args["reply_to"]);
+  const quoted = replyTo === "" ? undefined : quotedFor(wa, store, jid, replyTo);
+  return { jid, who: recipientName(store, jid), message, file, quoted };
+}
+
+export function sendTool(wa: WhatsApp): ExtensionTool {
+  return {
+    name: "whatsapp_send",
+    description:
+      "Sends one WhatsApp message to one chat, a person or a group, by chat id (from whatsapp_chats) or phone number: a text, or a local file (picture, video, audio or document, by its type) with an optional caption. The reader first sees a card with the recipient and exactly what goes out; it is sent only if they confirm, and if they cancel nothing is sent. Only chats with earlier messages; one recipient per call, never bulk. Sending is paced (one at a time, spaced out, capped per hour and day).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chat: { type: "string", description: "One chat id (jid) or phone number" },
+        text: { type: "string", description: "The message, or the file's caption" },
+        file: { type: "string", description: "The path of a local file to send" },
+        mime: { type: "string", description: "The file's type, when its extension does not say" },
+        reply_to: { type: "string", description: "The id of a message in this chat to quote" },
+      },
+      required: ["chat"],
+      additionalProperties: false,
+    },
+    call: async (args, ctx) => {
+      const send = prepare(wa, args);
+      wa.preflightSend();
+      if (wa.api.confirm === undefined) {
+        throw new Error("Not sent: this prifly cannot show a confirm card; update prifly first.");
+      }
+      if (!(await wa.api.confirm(card(send)))) return CANCELLED;
+      return await queue(wa, ctx, send);
+    },
+  };
+}
+
+async function queue(wa: WhatsApp, ctx: ExtensionToolContext, send: Send): Promise<string> {
+  const content = contentOf(send.message, send.file);
+  const { etaMs, sent } = wa.queueSend(send.jid, content, send.quoted?.raw);
+  const seconds = Math.max(1, Math.round(etaMs / 1000));
+  const queued = `Queued for ${send.who}: it goes out in about ${seconds} s, paced like a person typing.`;
+  if (etaMs > AWAIT_SEND_MS) {
+    sent.catch((caught) => wa.api.log("send_failed", { message: String(caught) }));
+    return queued;
+  }
+  const aborted = new Promise<null>((resolve) =>
+    ctx.signal.addEventListener("abort", () => resolve(null)),
+  );
+  const id = await Promise.race([sent, aborted]);
+  return id === null ? queued : `${queued} Sent to ${send.who}. Message id: ${id}`;
+}
+
+export function mediaTool(wa: WhatsApp): ExtensionTool {
+  return {
+    name: "whatsapp_media",
+    description:
+      "Saves the picture, video, audio or document of one WhatsApp message to disk (the session's scratchpad) and returns its path: open a picture with Read. `id` is the message id at the end of a line of whatsapp_thread, whatsapp_new or an export.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chat: { type: "string", description: "A name, phone number or jid" },
+        id: { type: "string", description: "The message id" },
+      },
+      required: ["chat", "id"],
+      additionalProperties: false,
+    },
+    call: async (args, ctx) => {
+      const store = wa.requireStore();
+      const jid = resolveChat(store, text(args["chat"]));
+      const id = text(args["id"]);
+      const message = store.message(jid, id);
+      if (message === null) throw new Error(`No message ${id} in ${jid} in the store.`);
+      if (message.media === "") throw new Error(`Message ${id} carries no picture or file.`);
+      if (message.media === "sticker") throw new Error(`Message ${id} is a sticker: not saved.`);
+      if (message.size > MEDIA_LIMIT) {
+        throw new Error(`The ${message.media} of message ${id} is over 25 MB: not saved.`);
+      }
+      const target = wa.mediaTarget();
+      const failed = new Map<string, string>();
+      const saved = await saveMedia(target, mediaFolder(wa, ctx, jid), [message], 1, failed);
+      const path = saved.get(message.id);
+      if (path !== undefined) return `Saved the ${message.media} of message ${id} to ${path}`;
+      if (target.sock === null) throw new Error("WhatsApp is reconnecting: try again in a moment.");
+      throw new Error(
+        `Could not save the ${message.media} of message ${id}: ${failed.get(message.id) ?? "no answer"}`,
+      );
+    },
+  };
+}

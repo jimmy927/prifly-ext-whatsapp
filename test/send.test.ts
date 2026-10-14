@@ -1,0 +1,205 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { kindOf } from "../send";
+import { type Harness, linkThroughDialog, seedChat, start } from "./harness";
+
+const ANNA = "46700000001@s.whatsapp.net";
+const GROUP = "120363000000000001@g.us";
+
+let running: Harness | null = null;
+afterEach(() => {
+  running?.stop();
+  running = null;
+});
+
+async function linked(): Promise<Harness> {
+  const h = await start();
+  running = h;
+  await linkThroughDialog(h);
+  // Waits (typing, pacing) pass at once unless a test moves the clock itself.
+  h.clock.auto = true;
+  return h;
+}
+
+function aFile(name: string, bytes = 4): string {
+  const path = join(mkdtempSync(join(tmpdir(), "wa-file-")), name);
+  writeFileSync(path, new Uint8Array(bytes));
+  return path;
+}
+
+describe("whatsapp_send asks first", () => {
+  test("the confirm card comes before anything is sent, and names the recipient and the exact text", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    let sentWhenAsked = -1;
+    h.fake.answerConfirm(() => {
+      sentWhenAsked = h.sock().sent.length;
+      return true;
+    });
+    const answer = await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello there" });
+    expect(sentWhenAsked).toBe(0);
+    const [card] = h.fake.confirms;
+    expect(card?.title).toBe("Send a WhatsApp message");
+    expect(card?.summary).toBe('Send "hello there" to Anna (+46700000001)');
+    expect(card?.details).toBe(`To: Anna (+46700000001)\nChat id: ${ANNA}\n\nhello there`);
+    const calls = h.sock().calls.filter((call) => call !== "end");
+    expect(calls.slice(-4)).toEqual([
+      `subscribe:${ANNA}`,
+      `presence:composing:${ANNA}`,
+      `presence:paused:${ANNA}`,
+      "send",
+    ]);
+    expect(h.sock().sent.map((each) => each.content)).toEqual([{ text: "hello there" }]);
+    expect(answer).toContain("Message id: SENT1");
+    // "composing" lasts about 35 ms a character.
+    expect(h.clock.waits).toContain("hello there".length * 35);
+  });
+
+  test("cancelled: nothing is sent and the answer says so", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(false);
+    expect(await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello" })).toBe(
+      "Not done: you cancelled",
+    );
+    expect(h.fake.confirms).toHaveLength(1);
+    expect(h.sock().sent).toHaveLength(0);
+    expect(h.sock().calls).not.toContain("send");
+    // A cancelled file is not sent either.
+    const path = aFile("photo.jpg");
+    expect(await h.fake.callTool("whatsapp_send", { chat: ANNA, file: path })).toBe(
+      "Not done: you cancelled",
+    );
+    expect(h.sock().sent).toHaveLength(0);
+  });
+
+  test("a prifly without confirm cards sends nothing", async () => {
+    const h = await start({
+      features: ["settings", "tool-scratchpad", "secrets", "pair-dialog", "status"],
+    });
+    running = h;
+    await linkThroughDialog(h);
+    h.clock.auto = true;
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    await expect(h.fake.callTool("whatsapp_send", { chat: ANNA, text: "x" })).rejects.toThrow(
+      "cannot show a confirm card",
+    );
+    expect(h.sock().sent).toHaveLength(0);
+  });
+});
+
+describe("whatsapp_send recipients", () => {
+  test("a group may be sent to, and the card says it is a group", async () => {
+    const h = await linked();
+    seedChat(h.sock(), GROUP, "The group", ["hi all"]);
+    h.fake.answerConfirm(true);
+    await h.fake.callTool("whatsapp_send", { chat: GROUP, text: "hello all" });
+    expect(h.fake.confirms[0]?.summary).toBe('Send "hello all" to the group The group');
+    expect(h.sock().sent.map((each) => each.jid)).toEqual([GROUP]);
+  });
+
+  test("a name or a list is refused: one chat id or number per call", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    for (const chat of ["Anna", "46700000001, 46700000002", `${ANNA}, ${GROUP}`]) {
+      await expect(h.fake.callTool("whatsapp_send", { chat, text: "x" })).rejects.toThrow(
+        "takes one chat id",
+      );
+    }
+    expect(h.fake.confirms).toHaveLength(0);
+  });
+
+  test("no first contact: a chat with no stored messages is refused before the reader is asked", async () => {
+    const h = await linked();
+    await expect(
+      h.fake.callTool("whatsapp_send", { chat: "+46 70 999 99 99", text: "hello" }),
+    ).rejects.toThrow("never starts a conversation");
+    expect(h.fake.confirms).toHaveLength(0);
+  });
+
+  test("paused: refused before the reader is asked", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    await h.press("pause");
+    await expect(h.fake.callTool("whatsapp_send", { chat: ANNA, text: "x" })).rejects.toThrow(
+      "paused",
+    );
+    expect(h.fake.confirms).toHaveLength(0);
+  });
+
+  test("nothing to send is refused", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    await expect(h.fake.callTool("whatsapp_send", { chat: ANNA, text: "  " })).rejects.toThrow(
+      "give a text, a file, or both",
+    );
+    expect(h.fake.confirms).toHaveLength(0);
+  });
+});
+
+describe("whatsapp_send content", () => {
+  test("reply_to quotes the stored message, and the card shows it", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["question?"]);
+    h.fake.answerConfirm(true);
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "answer", reply_to: "M1" });
+    expect(h.sock().sent[0]?.quoted?.key?.id).toBe("M1");
+    expect(h.fake.confirms[0]?.details).toContain("In reply to: Anna: question?");
+  });
+
+  test("a picture goes as an image with its caption; the card names the file", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    const path = aFile("cat.png");
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, file: path, text: "look" });
+    const card = h.fake.confirms[0];
+    expect(card?.title).toBe("Send a file on WhatsApp");
+    expect(card?.summary).toBe("Send cat.png to Anna (+46700000001) with a caption");
+    expect(card?.details).toContain(`File: ${path}`);
+    expect(card?.details).toContain("Sent as: image, image/png, 0.0 MB");
+    expect(card?.details).toContain("Caption:\nlook");
+    const content = h.sock().sent[0]?.content;
+    expect(content !== undefined && "image" in content && content.caption).toBe("look");
+  });
+
+  test("a PDF goes as a document with its name, audio carries no caption", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, file: aFile("report.pdf") });
+    const content = h.sock().sent[0]?.content;
+    expect(content !== undefined && "document" in content && content.fileName).toBe("report.pdf");
+    await expect(
+      h.fake.callTool("whatsapp_send", { chat: ANNA, file: aFile("voice.ogg"), text: "hi" }),
+    ).rejects.toThrow("audio carries no caption");
+    expect(kindOf("video/mp4")).toBe("video");
+    expect(kindOf("audio/ogg; codecs=opus")).toBe("audio");
+    expect(kindOf("image/gif")).toBe("document");
+  });
+
+  test("a missing file is refused before the reader is asked", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    await expect(
+      h.fake.callTool("whatsapp_send", { chat: ANNA, file: "/nonexistent/x.png" }),
+    ).rejects.toThrow("cannot read the file /nonexistent/x.png");
+    expect(h.fake.confirms).toHaveLength(0);
+  });
+});
+
+describe("whatsapp_send pacing", () => {
+  test("a second send waits at least 20 s after the first", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "one" });
+    const sentAt = h.clock.time;
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "two" });
+    expect(h.sock().sent.map((each) => each.text)).toEqual(["one", "two"]);
+    expect(h.clock.time - sentAt).toBeGreaterThanOrEqual(20_000);
+  });
+});

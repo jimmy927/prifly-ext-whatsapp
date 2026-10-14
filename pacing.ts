@@ -177,6 +177,12 @@ export class HistoryLimiter {
     this.clock = clock;
   }
 
+  /** How long until a request may go: 0 when one may go now. */
+  waitMs(): number {
+    if (this.last === null) return 0;
+    return Math.max(0, this.last + PACING.historyGapMs - this.clock.now());
+  }
+
   /** True, and the request counted, when one may go now. */
   take(): boolean {
     const now = this.clock.now();

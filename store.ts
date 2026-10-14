@@ -64,6 +64,10 @@ export function isIgnoredJid(jid: string): boolean {
 
 export const isGroupJid = (jid: string): boolean => jid.endsWith("@g.us");
 
+/** One message's key over all chats: ids are only unique within a chat. */
+export const messageKey = (message: Pick<StoredMessage, "jid" | "id">): string =>
+  `${message.jid} ${message.id}`;
+
 export class MessageStore {
   private readonly db: Database;
 
@@ -82,10 +86,21 @@ export class MessageStore {
     return new MessageStore(db);
   }
 
-  /** Closes the database and removes the store's files: the database, saved media and saved chats. */
+  /**
+   * Closes the database and removes the store's files: the database, saved
+   * media, exports kept here, and the chats folder older versions saved.
+   */
   static destroy(folder: string, store: MessageStore | null): void {
     store?.close();
-    for (const name of ["messages.db", "messages.db-wal", "messages.db-shm", "media", "chats"]) {
+    const names = [
+      "messages.db",
+      "messages.db-wal",
+      "messages.db-shm",
+      "media",
+      "exports",
+      "chats",
+    ];
+    for (const name of names) {
       rmSync(join(folder, name), { recursive: true, force: true });
     }
   }
@@ -165,6 +180,33 @@ export class MessageStore {
   unseenIn(jid: string): number {
     const row = this.db.query("SELECT unseen FROM chats WHERE jid = ?").get(jid) as Row | null;
     return row === null ? 0 : Number(row["unseen"]);
+  }
+
+  /** Chats that hold at least one message. */
+  chatCount(): number {
+    const row = this.db
+      .query(
+        "SELECT COUNT(*) AS n FROM chats c WHERE EXISTS (SELECT 1 FROM messages m WHERE m.jid = c.jid)",
+      )
+      .get() as Row;
+    return Number(row["n"]);
+  }
+
+  /**
+   * Messages from others, over all chats, newer than `ts` (seconds) or at
+   * `ts` but not in `skip` (keys from `messageKey`): oldest first, at most `limit`.
+   */
+  incomingSince(ts: number, skip: readonly string[], limit: number): StoredMessage[] {
+    const rows = this.db
+      .query(
+        "SELECT * FROM messages WHERE from_me = 0 AND ts >= ? ORDER BY ts ASC, jid ASC, id ASC",
+      )
+      .all(ts) as Row[];
+    const skipped = new Set(skip);
+    return rows
+      .map(asMessage)
+      .filter((message) => message.ts > ts || !skipped.has(messageKey(message)))
+      .slice(0, limit);
   }
 
   messageCount(jid: string): number {

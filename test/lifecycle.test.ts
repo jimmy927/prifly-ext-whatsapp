@@ -3,16 +3,9 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { activate } from "../index";
 import { backoffMs } from "../pacing";
+import { NOT_LINKED_STATUS, STATUS_EVERY_MS } from "../status";
 import { fakeApi } from "./fake-api";
-import {
-  boardOf,
-  type Harness,
-  LINKED_CREDS,
-  linkThroughDialog,
-  seedChat,
-  settle,
-  start,
-} from "./harness";
+import { type Harness, LINKED_CREDS, linkThroughDialog, seedChat, settle, start } from "./harness";
 
 let running: Harness | null = null;
 const begin = async (...args: Parameters<typeof start>) => {
@@ -29,25 +22,31 @@ const closeWith = (statusCode: number) => ({
   lastDisconnect: { error: { output: { statusCode } } },
 });
 
+const DROPPED = "Unlinked on the phone: ask a session to link WhatsApp again";
+const LINKING = "Linking: follow the Link WhatsApp dialog";
+
 describe("linking", () => {
-  test("a QR code reaches the pairing dialog, with the planned wording", async () => {
+  test("whatsapp_link opens the pairing dialog over the calling session, and a QR code reaches it", async () => {
     const h = await begin();
-    expect(h.standing()).toBe("Link WhatsApp…");
-    await h.press("link");
+    expect(h.status()).toBe(NOT_LINKED_STATUS);
+    expect(await h.press("link")).toContain("The Link WhatsApp dialog is open");
     await settle();
     const [pair] = h.fake.pairs;
     expect(pair?.spec.title).toBe("Link WhatsApp");
+    expect(pair?.spec.sessionId).toBe("fake-session");
     expect(pair?.spec.askPhone).toBe(true);
     expect(pair?.spec.steps).toEqual([
       "On your phone, open WhatsApp and go to Settings, then Linked devices.",
       "Tap Link a device and point the phone at this code.",
     ]);
-    expect(h.standing()).toBe("Linking…");
+    expect(h.status()).toBe(LINKING);
     h.sock().emit("connection.update", { qr: "QR-1" });
     expect(pair?.shown.qr).toBe("QR-1");
     expect(pair?.shown.status).toBe("Waiting for your phone");
     h.sock().emit("connection.update", { qr: "QR-2" });
     expect(pair?.shown.qr).toBe("QR-2");
+    expect(await h.press("link")).toBe("The Link WhatsApp dialog is already open.");
+    expect(h.fake.pairs).toHaveLength(1);
   });
 
   test("a phone number typed in the dialog asks for a pairing code with only its digits", async () => {
@@ -74,12 +73,12 @@ describe("linking", () => {
     expect(h.sock().pairingCodes).toEqual(["46701234567"]);
   });
 
-  test("restartRequired after the scan reconnects at once and the chip turns green", async () => {
+  test("restartRequired after the scan reconnects at once and the status line says linked", async () => {
     const h = await begin();
     await linkThroughDialog(h);
     expect(h.sockets).toHaveLength(2);
     expect(h.clock.waits).not.toContain(1000);
-    expect(h.standing()).toStartWith("WhatsApp linked · +46701234567");
+    expect(h.status()).toBe("Linked · 0 chats · 0 unread");
     const pair = h.fake.pairs[0];
     expect(pair?.shown.linked).toBe(true);
     expect(pair?.shown.status).toBe("Linked as +46701234567");
@@ -87,6 +86,7 @@ describe("linking", () => {
     h.clock.advance(2000);
     expect(pair?.closedByExtension).toBe(true);
     expect(h.fake.secrets.has("creds")).toBe(true);
+    expect(await h.press("link")).toBe("WhatsApp is already linked as +46701234567.");
   });
 
   test("cancelling the dialog before the phone accepts drops the half-made link", async () => {
@@ -95,7 +95,7 @@ describe("linking", () => {
     await settle();
     h.fake.pairs[0]?.cancel();
     await settle();
-    expect(h.standing()).toBe("Link WhatsApp…");
+    expect(h.status()).toBe(NOT_LINKED_STATUS);
     expect(h.fake.secrets.size).toBe(0);
   });
 });
@@ -107,7 +107,7 @@ describe("staying connected", () => {
     await settle();
     h.sock().emit("connection.update", closeWith(408));
     await settle();
-    expect(h.standing()).toStartWith("WhatsApp reconnecting…");
+    expect(h.status()).toBe("Linked · reconnecting…");
     expect(h.sockets).toHaveLength(1);
     expect(h.clock.waits.at(-1)).toBe(backoffMs(0, 0.5));
     expect(backoffMs(0, 0.5)).toBe(1000);
@@ -120,7 +120,7 @@ describe("staying connected", () => {
     expect(backoffMs(30, 0.01)).toBeGreaterThan(200_000);
   });
 
-  test("loggedOut clears the secrets and the store, shows the link dropped on the board, tells once and never reconnects", async () => {
+  test("loggedOut clears the secrets and the store, says so on the status line, tells once and never reconnects", async () => {
     const h = await begin();
     await linkThroughDialog(h);
     seedChat(h.sock(), "4670000001@s.whatsapp.net", "Anna", ["hej"]);
@@ -129,9 +129,9 @@ describe("staying connected", () => {
     await settle();
     expect(h.fake.secrets.size).toBe(0);
     expect(existsSync(join(h.folder, "messages.db"))).toBe(false);
-    expect(h.standing()).toBe("Link WhatsApp again…");
-    expect(boardOf("").items[0]?.tone).toBe("warning");
+    expect(h.status()).toBe(DROPPED);
     expect(h.fake.notices).toHaveLength(1);
+    expect(h.fake.notices[0]?.text).toContain("Ask a session to link WhatsApp again");
     const sockets = h.sockets.length;
     h.clock.advance(600_000);
     await settle();
@@ -142,13 +142,13 @@ describe("staying connected", () => {
     const h = await begin({ secrets: { creds: LINKED_CREDS } });
     expect(h.sockets).toHaveLength(1);
     expect(h.fake.pairs).toHaveLength(0);
-    expect(h.standing()).toStartWith("WhatsApp reconnecting…");
+    expect(h.status()).toBe("Linked · connecting…");
     h.sock().emit("connection.update", { connection: "open" });
     await settle();
-    expect(h.standing()).toStartWith("WhatsApp linked · +46701234567");
+    expect(h.status()).toStartWith("Linked · 0 chats");
   });
 
-  test("the chip stays green across a host restart", async () => {
+  test("the link survives a host restart", async () => {
     const first = await begin();
     await linkThroughDialog(first);
     const kept = new Map(first.fake.secrets);
@@ -158,7 +158,7 @@ describe("staying connected", () => {
     expect(second.fake.pairs).toHaveLength(0);
     second.sock().emit("connection.update", { connection: "open" });
     await settle();
-    expect(second.standing()).toStartWith("WhatsApp linked · +46701234567");
+    expect(second.status()).toStartWith("Linked · ");
   });
 
   test("deactivate ends the socket without logging out, and stops reconnecting", async () => {
@@ -183,27 +183,68 @@ describe("staying connected", () => {
   });
 });
 
+describe("the status line", () => {
+  test("a link change shows at once; new messages show at most every 15 minutes", async () => {
+    const h = await begin();
+    await linkThroughDialog(h);
+    expect(h.status()).toBe("Linked · 0 chats · 0 unread");
+    const written = h.fake.statuses.length;
+    seedChat(h.sock(), "46700000001@s.whatsapp.net", "Anna", ["hej"]);
+    h.sock().emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        {
+          key: { remoteJid: "46700000002@s.whatsapp.net", id: "N1", fromMe: false },
+          message: { conversation: "hello" },
+          messageTimestamp: 1_800_000_100,
+        },
+      ],
+    });
+    expect(h.fake.statuses).toHaveLength(written);
+    h.clock.advance(STATUS_EVERY_MS - 1);
+    expect(h.fake.statuses).toHaveLength(written);
+    h.clock.advance(1);
+    expect(h.status()).toBe("Linked · 2 chats · 1 unread");
+    // One write for the whole burst, and nothing more until something changes.
+    expect(h.fake.statuses).toHaveLength(written + 1);
+    h.clock.advance(STATUS_EVERY_MS * 4);
+    expect(h.fake.statuses).toHaveLength(written + 1);
+    await h.press("pause");
+    expect(h.status()).toBe("Linked · 2 chats · 1 unread · sending paused");
+  });
+});
+
 describe("unlinking", () => {
-  test("Unlink is one action and leaves no trace", async () => {
+  test("Unlink asks on a card, then leaves no trace", async () => {
     const h = await begin();
     await linkThroughDialog(h);
     seedChat(h.sock(), "4670000001@s.whatsapp.net", "Anna", ["hej"]);
     h.fake.secrets.set("key:session:abc", "{}");
     const sock = h.sock();
-    const boardActions = boardOf("").actions?.map((each) => each.key);
-    expect(boardActions).toEqual(["pause", "unlink"]);
+    h.fake.answerConfirm(true);
     await h.press("unlink");
     await settle();
+    expect(h.fake.confirms[0]?.title).toBe("Unlink WhatsApp");
     expect(sock.loggedOut).toBe(true);
     expect(h.fake.secrets.size).toBe(0);
-    for (const name of ["messages.db", "media", "chats"]) {
+    for (const name of ["messages.db", "media", "exports"]) {
       expect(existsSync(join(h.folder, name))).toBe(false);
     }
-    expect(h.standing()).toBe("Link WhatsApp…");
+    expect(h.status()).toBe(NOT_LINKED_STATUS);
     // The logout's own "loggedOut" close is not a second goodbye.
     sock.emit("connection.update", closeWith(401));
     await settle();
     expect(h.fake.notices).toHaveLength(0);
+  });
+
+  test("a cancelled Unlink changes nothing", async () => {
+    const h = await begin();
+    await linkThroughDialog(h);
+    h.fake.answerConfirm(false);
+    expect(await h.press("unlink")).toBe("Not done: you cancelled");
+    expect(h.sock().loggedOut).toBe(false);
+    expect(h.fake.secrets.has("creds")).toBe(true);
+    expect(h.status()).toStartWith("Linked · ");
   });
 
   test("the message store file is private (0600)", async () => {
@@ -217,78 +258,60 @@ describe("unlinking", () => {
     const h = await begin();
     await linkThroughDialog(h);
     await h.press("pause");
-    expect(boardOf("").actions?.some((each) => each.key === "resume")).toBe(true);
+    expect(h.status()).toEndWith("· sending paused");
     await h.press("resume");
-    expect(boardOf("").actions?.some((each) => each.key === "pause")).toBe(true);
+    expect(h.status()).not.toContain("paused");
   });
 });
 
 describe("an old prifly", () => {
-  test("without secrets and the pairing dialog the board says so, nothing is registered and the status bar stays empty", async () => {
-    const fake = fakeApi({ features: ["settings"] });
+  test("without secrets and the pairing dialog the status line says so and nothing is registered", async () => {
+    const fake = fakeApi({ features: ["settings", "status"] });
     const stop = await activate(fake.api);
     expect(fake.tools()).toHaveLength(0);
-    const [row, ...rest] = boardOf("").items;
-    expect(rest).toHaveLength(0);
-    expect(row?.title).toBe("WhatsApp needs a newer prifly");
-    expect(row?.tone).toBe("muted");
-    expect(fake.shown.length).toBeGreaterThan(0);
-    expect(fake.shown.every((shown) => shown.statusBar.length === 0)).toBe(true);
+    expect(fake.statuses.at(-1)).toStartWith("WhatsApp needs a newer prifly");
+    expect(fake.shown).toHaveLength(0);
     stop();
   });
 });
 
 describe("WhatsApp unavailable", () => {
-  test("the board throws the message for its own error line, and the status bar stays empty", async () => {
+  test("the status line carries the message, and nothing is shown elsewhere", async () => {
     const fake = fakeApi();
     const stop = await activate(fake.api, {
       load: async () => {
         throw new Error("baileys is not installed");
       },
     });
-    expect(() => boardOf("")).toThrow("WhatsApp could not start: baileys is not installed");
-    expect(fake.shown.length).toBeGreaterThan(0);
-    expect(fake.shown.every((shown) => shown.statusBar.length === 0)).toBe(true);
+    expect(fake.statuses.at(-1)).toBe("WhatsApp could not start: baileys is not installed");
+    expect(fake.shown).toHaveLength(0);
     stop();
   });
 });
 
-describe("the board shows each state, and the status bar is always empty", () => {
-  test("not linked, linking, linked, link dropped", async () => {
+describe("the link's states on the status line", () => {
+  test("not linked, linking, linked, link dropped, linking again", async () => {
     const h = await begin();
-    expect(boardOf("").items.map((row) => row.title)).toEqual(["Link WhatsApp…"]);
-    expect(boardOf("").actions).toBeUndefined();
+    expect(h.status()).toBe(NOT_LINKED_STATUS);
     await h.press("link");
     await settle();
-    expect(boardOf("").items.map((row) => row.title)).toEqual(["Linking…"]);
+    expect(h.status()).toBe(LINKING);
     h.sock().emit("connection.update", { qr: "QR-1" });
     h.fake.pairs[0]?.cancel();
     await settle();
-    expect(h.standing()).toBe("Link WhatsApp…");
+    expect(h.status()).toBe(NOT_LINKED_STATUS);
 
     await linkThroughDialog(h);
-    const linked = boardOf("");
-    expect(linked.items[0]?.title).toBe(
-      "WhatsApp linked · +46701234567 · every message waits for your Send",
-    );
-    expect(linked.items[0]?.tone).toBe("good");
-    seedChat(h.sock(), "46700000001@s.whatsapp.net", "Anna", ["hej"]);
-    expect(boardOf("").items[0]?.group).toStartWith("WhatsApp linked · +46701234567");
-    await h.press("pause");
-    expect(boardOf("").items[0]?.group).toContain("sending is paused");
+    expect(h.status()).toBe("Linked · 0 chats · 0 unread");
 
     h.sock().emit("connection.update", closeWith(401));
     await settle();
-    const dropped = boardOf("").items;
-    expect(dropped.map((row) => row.title)).toEqual(["Link WhatsApp again…"]);
-    expect(dropped[0]?.tone).toBe("warning");
-    expect(dropped[0]?.detail).toContain("unlinked on your phone");
+    expect(h.status()).toBe(DROPPED);
 
     await h.press("link");
     await settle();
-    expect(boardOf("").items.map((row) => row.title)).toEqual(["Linking…"]);
-
-    for (const bar of h.statusBars()) expect(bar).toEqual([]);
-    expect(h.statusBars().length).toBeGreaterThan(5);
+    expect(h.status()).toBe(LINKING);
+    expect(h.fake.shown).toHaveLength(0);
+    expect(h.fake.flags).toHaveLength(0);
   });
 });

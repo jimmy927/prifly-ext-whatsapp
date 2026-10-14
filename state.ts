@@ -1,28 +1,37 @@
 /**
  * The little the extension remembers outside the message store: whether the
- * reader paused sending, and which chat each session was started from
- * (`state.json` in the extension's folder). Unlinking forgets the sessions.
+ * reader paused sending, and how far `whatsapp_new` has read (`state.json` in
+ * the extension's folder). Unlinking forgets the cursor.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+/** Where `whatsapp_new` stopped: the newest time it returned, and the ids it returned at that second. */
+export type NewCursor = { ts: number; ids: string[] };
+
 export type State = {
   paused: boolean;
-  /** Session id -> the chat's jid. */
-  sessions: Record<string, string>;
+  /** Null until `whatsapp_new` is first called. */
+  newCursor: NewCursor | null;
 };
 
 const file = (folder: string) => join(folder, "state.json");
 
+const cursorOf = (value: unknown): NewCursor | null => {
+  const found = value as Partial<NewCursor> | null | undefined;
+  if (typeof found?.ts !== "number" || !Array.isArray(found.ids)) return null;
+  return { ts: found.ts, ids: found.ids.filter((id): id is string => typeof id === "string") };
+};
+
 export function loadState(folder: string): State {
   try {
-    if (!existsSync(file(folder))) return { paused: false, sessions: {} };
+    if (!existsSync(file(folder))) return { paused: false, newCursor: null };
     const read = JSON.parse(readFileSync(file(folder), "utf8")) as Partial<State>;
-    return { paused: read.paused === true, sessions: read.sessions ?? {} };
+    return { paused: read.paused === true, newCursor: cursorOf(read.newCursor) };
   } catch {
-    // A damaged file is the same as none: pausing is the only thing lost.
-    return { paused: false, sessions: {} };
+    // A damaged file is the same as none: the pause and the cursor are all that is lost.
+    return { paused: false, newCursor: null };
   }
 }
 

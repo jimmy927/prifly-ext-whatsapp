@@ -136,7 +136,8 @@ export function digitsOf(jid: string): string {
 
 /**
  * A thread as Markdown, oldest first. `files` maps a message id to where its
- * media was saved.
+ * media was saved. Each line ends with the message's id, which
+ * `whatsapp_media` and `whatsapp_send`'s `reply_to` take.
  */
 export function threadMarkdown(
   title: string,
@@ -154,7 +155,7 @@ export function threadMarkdown(
           ? ` [${message.media}, not saved]`
           : ` [${message.media}: ${saved}]`;
     const body = message.text.trim().replace(/\n/g, "\n  ");
-    return `- ${stamp(message.ts)} **${who}:**${body === "" ? "" : ` ${body}`}${media}`;
+    return `- ${stamp(message.ts)} **${who}:**${body === "" ? "" : ` ${body}`}${media} · id ${message.id}`;
   });
   return [`## ${title}`, "Times are UTC, oldest first.", "", ...lines].join("\n");
 }

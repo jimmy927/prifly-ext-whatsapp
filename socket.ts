@@ -59,12 +59,12 @@ export async function loadBaileys(): Promise<Runtime> {
     return {
       ev: sock.ev as unknown as WaSocket["ev"],
       sendMessage: (jid, content, sendOptions) =>
-        sock.sendMessage(jid, content, sendOptions as never) as unknown as Promise<
+        sock.sendMessage(jid, content as never, sendOptions as never) as unknown as Promise<
           RawMessage | undefined
         >,
       requestPairingCode: (digits) => sock.requestPairingCode(digits),
-      fetchMessageHistory: (count, key, timestamp) =>
-        sock.fetchMessageHistory(count, key as never, timestamp),
+      fetchMessageHistory: (count, key, timestampMs) =>
+        sock.fetchMessageHistory(count, key as never, timestampMs),
       presenceSubscribe: (jid) => sock.presenceSubscribe(jid),
       sendPresenceUpdate: (presence, jid) => sock.sendPresenceUpdate(presence, jid),
       end: (error) => sock.end(error),
