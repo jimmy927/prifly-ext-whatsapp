@@ -225,6 +225,10 @@ describe("unlinking", () => {
     await h.press("unlink");
     await settle();
     expect(h.fake.confirms[0]?.title).toBe("Unlink WhatsApp");
+    expect(h.fake.confirms[0]?.summary).toBe(
+      "Unlink WhatsApp from prifly and delete everything it kept on this computer.",
+    );
+    expect(h.fake.confirms[0]?.content).toContain("the message database");
     expect(sock.loggedOut).toBe(true);
     expect(h.fake.secrets.size).toBe(0);
     for (const name of ["messages.db", "media", "exports"]) {

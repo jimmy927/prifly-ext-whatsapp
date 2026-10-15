@@ -42,8 +42,12 @@ describe("whatsapp_send asks first", () => {
     expect(sentWhenAsked).toBe(0);
     const [card] = h.fake.confirms;
     expect(card?.title).toBe("Send a WhatsApp message");
-    expect(card?.summary).toBe('Send "hello there" to Anna (+46700000001)');
-    expect(card?.details).toBe(`To: Anna (+46700000001)\nChat id: ${ANNA}\n\nhello there`);
+    expect(card?.summary).toBe("Send a WhatsApp message to Anna.");
+    expect(card?.content).toBe("To: Anna (+46700000001)\n\nhello there");
+    expect(card?.content).not.toContain(ANNA);
+    expect(card?.summary).not.toContain(ANNA);
+    expect(card?.details).not.toContain("hello there");
+    expect(card?.details).toBe(`Chat id: ${ANNA}`);
     const calls = h.sock().calls.filter((call) => call !== "end");
     expect(calls.slice(-4)).toEqual([
       `subscribe:${ANNA}`,
@@ -96,7 +100,7 @@ describe("whatsapp_send recipients", () => {
     seedChat(h.sock(), GROUP, "The group", ["hi all"]);
     h.fake.answerConfirm(true);
     await h.fake.callTool("whatsapp_send", { chat: GROUP, text: "hello all" });
-    expect(h.fake.confirms[0]?.summary).toBe('Send "hello all" to the group The group');
+    expect(h.fake.confirms[0]?.summary).toBe("Send a WhatsApp message to the group The group.");
     expect(h.sock().sent.map((each) => each.jid)).toEqual([GROUP]);
   });
 
@@ -147,7 +151,7 @@ describe("whatsapp_send content", () => {
     h.fake.answerConfirm(true);
     await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "answer", reply_to: "M1" });
     expect(h.sock().sent[0]?.quoted?.key?.id).toBe("M1");
-    expect(h.fake.confirms[0]?.details).toContain("In reply to: Anna: question?");
+    expect(h.fake.confirms[0]?.content).toContain("In reply to: Anna: question?");
   });
 
   test("a picture goes as an image with its caption; the card names the file", async () => {
@@ -158,10 +162,12 @@ describe("whatsapp_send content", () => {
     await h.fake.callTool("whatsapp_send", { chat: ANNA, file: path, text: "look" });
     const card = h.fake.confirms[0];
     expect(card?.title).toBe("Send a file on WhatsApp");
-    expect(card?.summary).toBe("Send cat.png to Anna (+46700000001) with a caption");
-    expect(card?.details).toContain(`File: ${path}`);
+    expect(card?.summary).toBe("Send the file cat.png to Anna with a caption.");
+    expect(card?.content).toContain("File: cat.png (image)");
+    expect(card?.details).toContain(`File path: ${path}`);
+    expect(card?.content).not.toContain(path);
     expect(card?.details).toContain("Sent as: image, image/png, 0.0 MB");
-    expect(card?.details).toContain("Caption:\nlook");
+    expect(card?.content).toContain("Caption:\nlook");
     const content = h.sock().sent[0]?.content;
     expect(content !== undefined && "image" in content && content.caption).toBe("look");
   });

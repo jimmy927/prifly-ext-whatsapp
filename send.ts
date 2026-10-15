@@ -110,40 +110,54 @@ function contentOf(message: string, file: FileToSend | null): OutgoingContent {
   }
 }
 
-/** Who the card names: "the group Family (…@g.us)", or "Anna (+46700000001)". */
-function recipientName(store: MessageStore, jid: string): string {
+/** Who the card names: the group, or the person. `label` adds the phone number for a person. */
+function recipientName(store: MessageStore, jid: string): { name: string; label: string } {
   const name = store.nameOf(jid);
-  if (isGroupJid(jid)) return `the group ${name}`;
+  if (isGroupJid(jid)) return { name: `the group ${name}`, label: `the group ${name}` };
   const number = `+${digitsOf(jid)}`;
-  return name === number ? number : `${name} (${number})`;
+  return { name, label: name === number ? number : `${name} (${number})` };
 }
 
 type Send = {
   jid: string;
+  /** The recipient's name alone, for the one-sentence summary. */
+  name: string;
+  /** The name with the phone number for a person, for the card's body and the tool's answer. */
   who: string;
   message: string;
   file: FileToSend | null;
   quoted: { raw: RawMessage; line: string } | undefined;
 };
 
-/** The confirm card: who, and exactly what goes out. */
-function card(send: Send): { title: string; summary: string; details: string } {
-  const lines = [`To: ${send.who}`, `Chat id: ${send.jid}`];
-  if (send.quoted !== undefined) lines.push(`In reply to: ${send.quoted.line}`);
+/**
+ * The confirm card. `summary` is one plain sentence, `content` is what the reader
+ * wants to read (who, and exactly what goes out), `details` is only the technical part.
+ */
+function card(send: Send): { title: string; summary: string; content: string; details: string } {
+  const content = [`To: ${send.who}`];
+  if (send.quoted !== undefined) content.push(`In reply to: ${send.quoted.line}`);
+  const details = [`Chat id: ${send.jid}`];
   if (send.file === null) {
+    content.push("", send.message);
     return {
       title: "Send a WhatsApp message",
-      summary: `Send "${preview({ text: send.message, media: "" }, 120)}" to ${send.who}`,
-      details: [...lines, "", send.message].join("\n"),
+      summary: `Send a WhatsApp message to ${send.name}.`,
+      content: content.join("\n"),
+      details: details.join("\n"),
     };
   }
   const { file } = send;
-  lines.push(`File: ${file.path}`, `Sent as: ${file.kind}, ${file.mime}, ${megabytes(file.bytes)}`);
-  if (send.message !== "") lines.push("Caption:", send.message);
+  content.push(`File: ${file.name} (${file.kind})`);
+  if (send.message !== "") content.push("Caption:", send.message);
+  details.push(
+    `File path: ${file.path}`,
+    `Sent as: ${file.kind}, ${file.mime}, ${megabytes(file.bytes)}`,
+  );
   return {
     title: "Send a file on WhatsApp",
-    summary: `Send ${file.name} to ${send.who}${send.message === "" ? "" : " with a caption"}`,
-    details: lines.join("\n"),
+    summary: `Send the file ${file.name} to ${send.name}${send.message === "" ? "" : " with a caption"}.`,
+    content: content.join("\n"),
+    details: details.join("\n"),
   };
 }
 
@@ -179,7 +193,8 @@ function prepare(wa: WhatsApp, args: Record<string, unknown>): Send {
   }
   const replyTo = text(args["reply_to"]);
   const quoted = replyTo === "" ? undefined : quotedFor(wa, store, jid, replyTo);
-  return { jid, who: recipientName(store, jid), message, file, quoted };
+  const { name, label } = recipientName(store, jid);
+  return { jid, name, who: label, message, file, quoted };
 }
 
 export function sendTool(wa: WhatsApp): ExtensionTool {

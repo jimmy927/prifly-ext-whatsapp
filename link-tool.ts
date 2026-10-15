@@ -33,14 +33,16 @@ async function unlink(wa: WhatsApp): Promise<string> {
   }
   const confirmed = await wa.api.confirm({
     title: "Unlink WhatsApp",
-    summary: `Unlink WhatsApp${wa.number === null ? "" : ` (+${wa.number})`} from prifly`,
-    details: [
-      "Logs prifly out as a linked device on the phone, then deletes from this computer:",
-      "- the WhatsApp keys in prifly's secret store",
+    summary: "Unlink WhatsApp from prifly and delete everything it kept on this computer.",
+    content: [
+      `This unlinks WhatsApp${wa.number === null ? "" : ` (+${wa.number})`} from prifly. It deletes from this computer:`,
+      "- the WhatsApp keys prifly holds",
       "- the message database",
       "- saved pictures and files, and exports kept in the extension's folder",
       "Exports already written to a session's scratchpad stay there.",
     ].join("\n"),
+    details:
+      "Logs prifly out as a linked device on the phone, then removes the keys from prifly's secret store.",
   });
   if (!confirmed) return CANCELLED;
   await wa.unlink();
