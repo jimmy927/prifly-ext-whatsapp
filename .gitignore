@@ -1,1 +1,7 @@
 node_modules/
+
+# Runtime files the plugin writes into its install folder; they hold personal chat data.
+/state.json
+/chats/
+/messages.db
+/messages.db-*
