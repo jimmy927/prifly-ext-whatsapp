@@ -65,6 +65,7 @@ export async function loadBaileys(): Promise<Runtime> {
       requestPairingCode: (digits) => sock.requestPairingCode(digits),
       fetchMessageHistory: (count, key, timestampMs) =>
         sock.fetchMessageHistory(count, key as never, timestampMs),
+      pnForLid: (lid) => sock.signalRepository.lidMapping.getPNForLID(lid),
       presenceSubscribe: (jid) => sock.presenceSubscribe(jid),
       sendPresenceUpdate: (presence, jid) => sock.sendPresenceUpdate(presence, jid),
       end: (error) => sock.end(error),

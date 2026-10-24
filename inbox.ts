@@ -16,13 +16,17 @@ const FIRST_LOOK_S = 86_400;
 const DEFAULT_LIMIT = 200;
 const MOST = 1000;
 
-/** The messages by chat, chats in the order their first message comes. */
-function byChat(messages: readonly StoredMessage[]): Map<string, StoredMessage[]> {
+/** The messages by chat (both addresses of a person are one), chats in the order their first message comes. */
+function byChat(
+  messages: readonly StoredMessage[],
+  personOf: (jid: string) => string,
+): Map<string, StoredMessage[]> {
   const chats = new Map<string, StoredMessage[]>();
   for (const message of messages) {
-    const list = chats.get(message.jid) ?? [];
+    const jid = personOf(message.jid);
+    const list = chats.get(jid) ?? [];
     list.push(message);
-    chats.set(message.jid, list);
+    chats.set(jid, list);
   }
   return chats;
 }
@@ -61,14 +65,14 @@ export function newTool(wa: WhatsApp): ExtensionTool {
         ts: newest.ts,
         ids: newest.ts === cursor.ts ? [...cursor.ids, ...atNewest] : atNewest,
       });
-      const chats = byChat(messages);
+      const chats = byChat(messages, (jid) => store.personKey(jid));
       const parts = [...chats].map(([jid, list]) => {
         store.markSeen(jid);
         return threadMarkdown(
           `${store.nameOf(jid)} (${jid}) · ${list.length} new`,
           list,
           new Map(),
-          (message) => message.senderName || store.nameOf(message.sender),
+          (message) => store.senderNameOf(message),
         );
       });
       wa.onChange(false);

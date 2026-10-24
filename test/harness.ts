@@ -148,6 +148,17 @@ export class FakeSocket implements WaSocket {
     return "request";
   }
 
+  /** What `pnForLid` knows: LID jid to phone-number jid. */
+  readonly lidMap = new Map<string, string>();
+  readonly lookups: string[] = [];
+  failLookup = false;
+
+  async pnForLid(lid: string): Promise<string | null> {
+    this.lookups.push(lid);
+    if (this.failLookup) throw new Error("lookup failed");
+    return this.lidMap.get(lid) ?? null;
+  }
+
   async presenceSubscribe(jid: string): Promise<void> {
     this.calls.push(`subscribe:${jid}`);
   }

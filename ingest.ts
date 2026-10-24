@@ -4,7 +4,7 @@
  */
 
 import { parseMessage, type StoredMessage, seconds } from "./message";
-import type { MessageStore } from "./store";
+import { isLidJid, isPnJid, type MessageStore } from "./store";
 import type { Codec, RawChat, RawContact, RawMessage, WaSocket } from "./types";
 
 export type IngestHooks = {
@@ -42,6 +42,15 @@ function storeContact(store: MessageStore, contact: RawContact): void {
     name: contact.name ?? contact.verifiedName ?? "",
     notify: contact.notify ?? "",
   });
+  storeAlias(store, [contact.id, contact.lid, contact.phoneNumber]);
+}
+
+/** Pairs a LID address with a phone-number address out of whichever of `jids` WhatsApp gave. */
+function storeAlias(store: MessageStore, jids: (string | null | undefined)[]): void {
+  const given = jids.filter((jid): jid is string => typeof jid === "string" && jid !== "");
+  const lid = given.find(isLidJid);
+  const pn = given.find(isPnJid);
+  if (lid !== undefined && pn !== undefined) store.addAlias(lid, pn);
 }
 
 function storeMessages(
@@ -52,6 +61,8 @@ function storeMessages(
 ): StoredMessage[] {
   const stored: StoredMessage[] = [];
   for (const raw of messages) {
+    storeAlias(store, [raw.key?.remoteJid, raw.key?.remoteJidAlt]);
+    storeAlias(store, [raw.key?.participant, raw.key?.participantAlt]);
     const message = parseMessage(raw, context.codec.stringify);
     if (message === null) continue;
     store.upsertMessage(message, incoming && !message.fromMe);

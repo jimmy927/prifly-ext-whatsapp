@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS messages (
   PRIMARY KEY (jid, id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages (jid, ts);
+CREATE TABLE IF NOT EXISTS aliases (lid TEXT PRIMARY KEY, pn TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS aliases_by_pn ON aliases (pn);
 `;
 
 const asMessage = (row: Row): StoredMessage => ({
@@ -63,6 +65,14 @@ export function isIgnoredJid(jid: string): boolean {
 }
 
 export const isGroupJid = (jid: string): boolean => jid.endsWith("@g.us");
+export const isLidJid = (jid: string): boolean => jid.endsWith("@lid");
+export const isPnJid = (jid: string): boolean => jid.endsWith("@s.whatsapp.net");
+
+/** A jid without its device part: `46701234567:12@s.whatsapp.net` -> `46701234567@s.whatsapp.net`. */
+export function bareJid(jid: string): string {
+  const [user = "", server = ""] = jid.split("@");
+  return `${user.split(":")[0]}@${server}`;
+}
 
 /** One message's key over all chats: ids are only unique within a chat. */
 export const messageKey = (message: Pick<StoredMessage, "jid" | "id">): string =>
@@ -137,6 +147,46 @@ export class MessageStore {
     );
   }
 
+  /**
+   * Records that the LID address `lid` and the phone-number address `pn` are one
+   * person. Anything else (a group, two of a kind) is ignored.
+   */
+  addAlias(lid: string, pn: string): void {
+    const [a, b] = [bareJid(lid), bareJid(pn)];
+    if (!isLidJid(a) || !isPnJid(b)) return;
+    this.db.run(
+      "INSERT INTO aliases (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = ?2",
+      [a, b],
+    );
+  }
+
+  /** The other address of the same person, or null when none is known. */
+  twinOf(jid: string): string | null {
+    const [wanted, known] = isLidJid(jid) ? ["pn", "lid"] : isPnJid(jid) ? ["lid", "pn"] : [];
+    if (wanted === undefined || known === undefined) return null;
+    const row = this.db
+      .query(`SELECT ${wanted} AS twin FROM aliases WHERE ${known} = ? LIMIT 1`)
+      .get(jid) as Row | null;
+    return row === null ? null : String(row["twin"]);
+  }
+
+  /** The two addresses a person's chat may sit under; the same one twice when there is no twin. */
+  private pairOf(jid: string): [string, string] {
+    return [jid, this.twinOf(jid) ?? jid];
+  }
+
+  /** LID addresses with no phone number known and no name of their own: what the backfill looks up. */
+  unmappedLids(): string[] {
+    const rows = this.db
+      .query(
+        `SELECT jid FROM (SELECT jid, name FROM contacts UNION ALL SELECT jid, name FROM chats)
+         WHERE jid LIKE '%@lid' AND jid NOT IN (SELECT lid FROM aliases)
+         GROUP BY jid HAVING MAX(name) = ''`,
+      )
+      .all() as Row[];
+    return rows.map((row) => String(row["jid"]));
+  }
+
   /** Stores a message; `incoming` also counts it as not yet read in prifly. */
   upsertMessage(message: StoredMessage, incoming = false): void {
     if (isIgnoredJid(message.jid)) return;
@@ -168,7 +218,7 @@ export class MessageStore {
 
   /** Marks a chat as read in prifly (no receipt goes to WhatsApp). */
   markSeen(jid: string): void {
-    this.db.run("UPDATE chats SET unseen = 0 WHERE jid = ?", [jid]);
+    this.db.run("UPDATE chats SET unseen = 0 WHERE jid IN (?, ?)", this.pairOf(jid));
   }
 
   /** Messages that arrived and have not been read in prifly, over all chats. */
@@ -178,8 +228,10 @@ export class MessageStore {
   }
 
   unseenIn(jid: string): number {
-    const row = this.db.query("SELECT unseen FROM chats WHERE jid = ?").get(jid) as Row | null;
-    return row === null ? 0 : Number(row["unseen"]);
+    const row = this.db
+      .query("SELECT COALESCE(SUM(unseen), 0) AS n FROM chats WHERE jid IN (?, ?)")
+      .get(...this.pairOf(jid)) as Row;
+    return Number(row["n"]);
   }
 
   /** Chats that hold at least one message. */
@@ -210,76 +262,148 @@ export class MessageStore {
   }
 
   messageCount(jid: string): number {
-    const row = this.db.query("SELECT COUNT(*) AS n FROM messages WHERE jid = ?").get(jid) as Row;
+    const row = this.db
+      .query("SELECT COUNT(*) AS n FROM messages WHERE jid IN (?, ?)")
+      .get(...this.pairOf(jid)) as Row;
     return Number(row["n"]);
   }
 
-  /** The newest `limit` messages older than `before` (seconds), oldest first. */
+  /** The newest `limit` messages older than `before` (seconds), oldest first, from both addresses of the person. */
   thread(jid: string, limit: number, before?: number): StoredMessage[] {
     const rows = this.db
-      .query("SELECT * FROM messages WHERE jid = ? AND ts < ? ORDER BY ts DESC, id DESC LIMIT ?")
-      .all(jid, before ?? Number.MAX_SAFE_INTEGER, limit) as Row[];
+      .query(
+        "SELECT * FROM messages WHERE jid IN (?, ?) AND ts < ? ORDER BY ts DESC, id DESC LIMIT ?",
+      )
+      .all(...this.pairOf(jid), before ?? Number.MAX_SAFE_INTEGER, limit) as Row[];
     return rows.map(asMessage).reverse();
   }
 
   oldest(jid: string): StoredMessage | null {
     const row = this.db
-      .query("SELECT * FROM messages WHERE jid = ? ORDER BY ts ASC, id ASC LIMIT 1")
-      .get(jid) as Row | null;
+      .query("SELECT * FROM messages WHERE jid IN (?, ?) ORDER BY ts ASC, id ASC LIMIT 1")
+      .get(...this.pairOf(jid)) as Row | null;
     return row === null ? null : asMessage(row);
   }
 
   message(jid: string, id: string): StoredMessage | null {
     const row = this.db
-      .query("SELECT * FROM messages WHERE jid = ? AND id = ?")
-      .get(jid, id) as Row | null;
+      .query("SELECT * FROM messages WHERE jid IN (?, ?) AND id = ?")
+      .get(...this.pairOf(jid), id) as Row | null;
     return row === null ? null : asMessage(row);
   }
 
-  /** What a chat is called: its own name, the contact's, the name it writes under, else its number. */
-  nameOf(jid: string): string {
-    const row = this.db
-      .query(
-        `SELECT
-           (SELECT name FROM chats WHERE jid = ?1) AS chat,
-           (SELECT name FROM contacts WHERE jid = ?1) AS contact,
-           (SELECT notify FROM contacts WHERE jid = ?1) AS notify`,
-      )
-      .get(jid) as Row;
-    const named = [row["chat"], row["contact"], row["notify"]].find(
-      (name) => typeof name === "string" && name !== "",
-    );
-    if (typeof named === "string") return named;
-    return isGroupJid(jid) ? "Group" : `+${digitsOf(jid)}`;
+  /**
+   * The address a send to this person goes to: the one their latest incoming
+   * message came from, else the one with the latest message, else `jid` itself.
+   */
+  sendAddress(jid: string): string {
+    const pair = this.pairOf(jid);
+    for (const incoming of ["from_me = 0 AND ", ""]) {
+      const row = this.db
+        .query(
+          `SELECT jid FROM messages WHERE ${incoming}jid IN (?, ?) ORDER BY ts DESC, id DESC LIMIT 1`,
+        )
+        .get(...pair) as Row | null;
+      if (row !== null) return String(row["jid"]);
+    }
+    return jid;
   }
 
-  /** Recent chats, newest first, whose name or number holds `query`. */
+  /** The names the person goes by over both addresses: the chat's and the contact's (saved), then the push names. */
+  private namesOf(jid: string): { saved: string[]; pushed: string[] } {
+    const saved: string[] = [];
+    const pushed: string[] = [];
+    for (const address of new Set(this.pairOf(jid))) {
+      const row = this.db
+        .query(
+          `SELECT
+             (SELECT name FROM chats WHERE jid = ?1) AS chat,
+             (SELECT name FROM contacts WHERE jid = ?1) AS contact,
+             (SELECT notify FROM contacts WHERE jid = ?1) AS notify`,
+        )
+        .get(address) as Row;
+      for (const name of [row["chat"], row["contact"]]) {
+        if (typeof name === "string" && name !== "") saved.push(name);
+      }
+      if (typeof row["notify"] === "string" && row["notify"] !== "") pushed.push(row["notify"]);
+    }
+    return { saved, pushed };
+  }
+
+  /**
+   * What a chat is called: a saved name on either of the person's addresses,
+   * else the name they write under, else their number.
+   */
+  nameOf(jid: string): string {
+    const { saved, pushed } = this.namesOf(jid);
+    const named = saved[0] ?? pushed[0];
+    if (named !== undefined) return named;
+    return isGroupJid(jid) ? "Group" : `+${digitsOf(this.twinOf(jid) ?? jid)}`;
+  }
+
+  /** What a message's sender is called: a saved name first, then the name the message came with. */
+  senderNameOf(message: Pick<StoredMessage, "sender" | "senderName">): string {
+    return (
+      this.namesOf(message.sender).saved[0] ?? (message.senderName || this.nameOf(message.sender))
+    );
+  }
+
+  /**
+   * Recent chats, newest first, whose names or jids (either address of the
+   * person) hold `query`. A person with a LID chat and a phone-number chat is
+   * one row: the newest activity, the counts summed, the newest message's address.
+   */
   recentChats(query: string, limit: number): ChatRow[] {
     const rows = this.db
       .query(
         `SELECT c.jid, c.last_ts, c.unread, c.unseen,
+           (SELECT ts FROM messages m WHERE m.jid = c.jid ORDER BY ts DESC LIMIT 1) AS msg_ts,
            (SELECT text || CASE WHEN media <> '' THEN ' [' || media || ']' ELSE '' END
               FROM messages m WHERE m.jid = c.jid ORDER BY ts DESC LIMIT 1) AS last_text
          FROM chats c WHERE EXISTS (SELECT 1 FROM messages m WHERE m.jid = c.jid)
          ORDER BY c.last_ts DESC LIMIT 500`,
       )
       .all() as Row[];
+    const people = new Map<string, ChatRow & { messageTs: number }>();
+    for (const row of rows) {
+      const jid = String(row["jid"]);
+      const chat = {
+        jid,
+        name: "",
+        lastTs: Number(row["last_ts"]),
+        unread: Number(row["unread"]),
+        unseen: Number(row["unseen"]),
+        isGroup: isGroupJid(jid),
+        lastText: String(row["last_text"] ?? ""),
+        messageTs: Number(row["msg_ts"] ?? 0),
+      };
+      const key = this.personKey(jid);
+      const other = people.get(key);
+      const newest = other === undefined || chat.messageTs > other.messageTs ? chat : other;
+      people.set(key, {
+        ...newest,
+        lastTs: Math.max(chat.lastTs, other?.lastTs ?? 0),
+        unread: chat.unread + (other?.unread ?? 0),
+        unseen: chat.unseen + (other?.unseen ?? 0),
+      });
+    }
     const wanted = query.trim().toLowerCase();
-    return rows
-      .map((row) => {
-        const jid = String(row["jid"]);
-        return {
-          jid,
-          name: this.nameOf(jid),
-          lastTs: Number(row["last_ts"]),
-          unread: Number(row["unread"]),
-          unseen: Number(row["unseen"]),
-          isGroup: isGroupJid(jid),
-          lastText: String(row["last_text"] ?? ""),
-        };
-      })
-      .filter((chat) => wanted === "" || `${chat.name} ${chat.jid}`.toLowerCase().includes(wanted))
+    return [...people.values()]
+      .map(({ messageTs: _, ...chat }) => ({ ...chat, name: this.nameOf(chat.jid) }))
+      .filter((chat) => wanted === "" || this.searchable(chat.jid).includes(wanted))
+      .sort((a, b) => b.lastTs - a.lastTs)
       .slice(0, limit);
+  }
+
+  /** One id for a person over both addresses: the LID when the phone-number address has one. */
+  personKey(jid: string): string {
+    return (isPnJid(jid) ? this.twinOf(jid) : null) ?? jid;
+  }
+
+  /** The lower-cased text a query is matched against: every name and both addresses of the chat. */
+  private searchable(jid: string): string {
+    const { saved, pushed } = this.namesOf(jid);
+    return [...saved, ...pushed, this.nameOf(jid), ...this.pairOf(jid)].join(" ").toLowerCase();
   }
 
   /** Deletes what is older than `days` days, and chats left with nothing. */

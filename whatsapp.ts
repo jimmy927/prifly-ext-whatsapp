@@ -10,7 +10,16 @@ import { ingest } from "./ingest";
 import { LINKED_SHOWN_MS, openPairDialog, phoneDigits } from "./link";
 import type { MediaTarget } from "./media";
 import { digitsOf, parseMessage, type StoredMessage } from "./message";
-import { backoffMs, type Clock, HistoryLimiter, SendQueue, sleep, typingMs } from "./pacing";
+import {
+  backoffMs,
+  type Clock,
+  HistoryLimiter,
+  lookupGapMs,
+  PACING,
+  SendQueue,
+  sleep,
+  typingMs,
+} from "./pacing";
 import { loadState, type State, saveState } from "./state";
 import { MessageStore } from "./store";
 import type { ConnectionUpdate, OutgoingContent, RawMessage, Runtime, WaSocket } from "./types";
@@ -69,6 +78,9 @@ export class WhatsApp {
   private lastQr: string | null = null;
   private pendingPhone: string | null = null;
   private historyWaiters: HistoryWaiter[] = [];
+  /** LIDs already looked up in this run of the extension: each is asked about once. */
+  private readonly lookedUp = new Set<string>();
+  private backfilling = false;
 
   readonly api: ExtensionApi;
   readonly clock: Clock;
@@ -339,11 +351,49 @@ export class WhatsApp {
     this.attempts = 0;
     this.number = digitsOf(meOf(this.auth?.state.creds ?? {}) ?? "");
     this.setState("connected");
+    void this.backfillAliases(this.generation);
     const handle = this.pairing;
     if (handle === null) return;
     this.pairing = null;
     handle.update({ qr: null, code: null, linked: true, status: `Linked as +${this.number}` });
     this.clock.setTimer(() => handle.close(), LINKED_SHOWN_MS);
+  }
+
+  /**
+   * Looks up the phone number behind each nameless LID contact, one lookup per
+   * `lookupGapMs`, so their saved names can be found. It runs beside the
+   * connection, asks about each LID once per run of the extension, and gives up
+   * for this run after three failures in a row; a failed lookup changes nothing.
+   */
+  private async backfillAliases(generation: number): Promise<void> {
+    const sock = this.sock;
+    if (this.backfilling || sock === null || this.store === null) return;
+    this.backfilling = true;
+    let failures = 0;
+    try {
+      const todo = this.store
+        .unmappedLids()
+        .filter((lid) => !this.lookedUp.has(lid))
+        .slice(0, PACING.lookupsPerRun);
+      for (const lid of todo) {
+        await sleep(this.clock, lookupGapMs(this.clock.random()));
+        if (generation !== this.generation || this.state !== "connected" || this.store === null) {
+          return;
+        }
+        this.lookedUp.add(lid);
+        try {
+          const pn = await sock.pnForLid(lid);
+          if (pn !== null) this.store.addAlias(lid, pn);
+          failures = 0;
+        } catch (caught) {
+          this.api.log("lid_lookup_failed", { message: messageOf(caught) });
+          if (++failures >= 3) return;
+        }
+      }
+      if (todo.length > 0) this.onChange(false);
+    } finally {
+      this.backfilling = false;
+    }
   }
 
   private async onClose(update: ConnectionUpdate): Promise<void> {

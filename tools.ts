@@ -152,11 +152,8 @@ export function threadTool(wa: WhatsApp): ExtensionTool {
       if (messages.length === 0)
         return `No messages in ${store.nameOf(jid)} (${jid}) in the store.`;
       const name = store.nameOf(jid);
-      return threadMarkdown(
-        `${name} (${jid})`,
-        messages,
-        files,
-        (message) => message.senderName || store.nameOf(message.sender),
+      return threadMarkdown(`${name} (${jid})`, messages, files, (message) =>
+        store.senderNameOf(message),
       );
     },
   };

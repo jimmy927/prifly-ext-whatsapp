@@ -11,6 +11,9 @@ export type RawMessage = {
     id?: string | null;
     fromMe?: boolean | null;
     participant?: string | null;
+    /** The other address of the chat (LID or phone number) when WhatsApp says. */
+    remoteJidAlt?: string | null;
+    participantAlt?: string | null;
   } | null;
   message?: Record<string, unknown> | null;
   messageTimestamp?: number | string | { toNumber(): number } | null;
@@ -29,6 +32,9 @@ export type RawContact = {
   name?: string | null;
   notify?: string | null;
   verifiedName?: string | null;
+  /** This contact's LID address and phone-number address, when WhatsApp gives both. */
+  lid?: string | null;
+  phoneNumber?: string | null;
 };
 
 export type ConnectionUpdate = {
@@ -77,6 +83,8 @@ export type WaSocket = {
     oldestKey: NonNullable<RawMessage["key"]>,
     oldestTimestampMs: number,
   ): Promise<string>;
+  /** The phone-number jid WhatsApp knows for a LID jid, or null. */
+  pnForLid(lid: string): Promise<string | null>;
   presenceSubscribe(jid: string): Promise<void>;
   sendPresenceUpdate(presence: "composing" | "paused", jid?: string): Promise<void>;
   /** Closes the connection but keeps the link. */

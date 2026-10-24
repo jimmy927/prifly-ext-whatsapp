@@ -60,16 +60,29 @@ export function kindOf(mime: string): FileKind {
   return "document";
 }
 
-/** The chat a send goes to: a chat id (jid) or a phone number, never a name. */
-export function recipientOf(chat: string): string {
+/**
+ * The chat a send goes to: one chat id (jid), one phone number or one saved
+ * name, never a list. A person with two addresses goes to the one that
+ * last wrote to us (`sendAddress`).
+ */
+export function recipientOf(store: MessageStore, chat: string): string {
   const wanted = chat.trim();
-  // One jid: a single word with one "@".
-  if (/^[^\s,;@]+@[^\s,;@]+$/.test(wanted)) return wanted;
-  const digits = wanted.replace(/\D/g, "");
-  if (digits.length >= 7 && /^[+\d\s()-]+$/.test(wanted)) return `${digits}@s.whatsapp.net`;
-  throw new Error(
-    "Not sent: whatsapp_send takes one chat id (see whatsapp_chats) or one phone number, not a name or a list.",
+  const notOne = new Error(
+    "Not sent: whatsapp_send takes one chat id (see whatsapp_chats), one phone number or one name, not a list.",
   );
+  // One jid: a single word with one "@".
+  if (/^[^\s,;@]+@[^\s,;@]+$/.test(wanted)) return store.sendAddress(wanted);
+  if (wanted.includes("@")) throw notOne;
+  const digits = wanted.replace(/\D/g, "");
+  if (digits.length >= 7 && /^[+\d\s()-]+$/.test(wanted)) {
+    return store.sendAddress(`${digits}@s.whatsapp.net`);
+  }
+  try {
+    return store.sendAddress(resolveChat(store, wanted));
+  } catch (caught) {
+    if (/[,;]/.test(wanted)) throw notOne;
+    throw caught;
+  }
 }
 
 type FileToSend = { path: string; name: string; mime: string; kind: FileKind; bytes: number };
@@ -166,7 +179,7 @@ function quotedFor(wa: WhatsApp, store: MessageStore, jid: string, id: string): 
   const found = store.message(jid, id);
   if (found === null)
     throw new Error(`Not sent: reply_to: no message ${id} in this chat. See whatsapp_thread.`);
-  const who = found.fromMe ? "Me" : found.senderName || store.nameOf(found.sender);
+  const who = found.fromMe ? "Me" : store.senderNameOf(found);
   return {
     raw: wa.mediaTarget().codec.parse(found.raw) as RawMessage,
     line: `${who}: ${preview(found, 120)}`,
@@ -176,7 +189,7 @@ function quotedFor(wa: WhatsApp, store: MessageStore, jid: string, id: string): 
 /** Everything a send is checked for before the reader is asked. */
 function prepare(wa: WhatsApp, args: Record<string, unknown>): Send {
   const store = wa.requireStore();
-  const jid = recipientOf(text(args["chat"]));
+  const jid = recipientOf(store, text(args["chat"]));
   if (isIgnoredJid(jid))
     throw new Error("Not sent: status updates and channels cannot be sent to.");
   if (store.messageCount(jid) === 0) {
@@ -201,11 +214,11 @@ export function sendTool(wa: WhatsApp): ExtensionTool {
   return {
     name: "whatsapp_send",
     description:
-      "Sends one WhatsApp message to one chat, a person or a group, by chat id (from whatsapp_chats) or phone number: a text, or a local file (picture, video, audio or document, by its type) with an optional caption. The reader first sees a card with the recipient and exactly what goes out; it is sent only if they confirm, and if they cancel nothing is sent. Only chats with earlier messages; one recipient per call, never bulk. Sending is paced (one at a time, spaced out, capped per hour and day).",
+      "Sends one WhatsApp message to one chat, a person or a group, by chat id (from whatsapp_chats), phone number or name: a text, or a local file (picture, video, audio or document, by its type) with an optional caption. The reader first sees a card with the recipient and exactly what goes out; it is sent only if they confirm, and if they cancel nothing is sent. Only chats with earlier messages; one recipient per call, never bulk. Sending is paced (one at a time, spaced out, capped per hour and day).",
     inputSchema: {
       type: "object",
       properties: {
-        chat: { type: "string", description: "One chat id (jid) or phone number" },
+        chat: { type: "string", description: "One chat id (jid), phone number or name" },
         text: { type: "string", description: "The message, or the file's caption" },
         file: { type: "string", description: "The path of a local file to send" },
         mime: { type: "string", description: "The file's type, when its extension does not say" },

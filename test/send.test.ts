@@ -104,11 +104,11 @@ describe("whatsapp_send recipients", () => {
     expect(h.sock().sent.map((each) => each.jid)).toEqual([GROUP]);
   });
 
-  test("a name or a list is refused: one chat id or number per call", async () => {
+  test("a name is taken; a list is refused: one chat per call", async () => {
     const h = await linked();
     seedChat(h.sock(), ANNA, "Anna", ["hej"]);
     h.fake.answerConfirm(true);
-    for (const chat of ["Anna", "46700000001, 46700000002", `${ANNA}, ${GROUP}`]) {
+    for (const chat of ["46700000001, 46700000002", `${ANNA}, ${GROUP}`, "Anna, Bertil"]) {
       await expect(h.fake.callTool("whatsapp_send", { chat, text: "x" })).rejects.toThrow(
         "takes one chat id",
       );

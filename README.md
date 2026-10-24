@@ -24,6 +24,17 @@ caption; it goes out only when you click Confirm. Cancel, and the session is
 told "Not done: you cancelled" and nothing is sent. Unlinking asks on a card
 too.
 
+**LID addresses.** WhatsApp now addresses most one-to-one chats as
+`<n>@lid` instead of `<phone>@s.whatsapp.net`, while your saved address-book
+name arrives under the phone number. The extension pairs the two (from
+contacts, message keys, and a one-time, slowly paced lookup of nameless LID
+contacts each time it starts) and keeps the pairs in the `aliases` table of
+`messages.db`. A person is then one chat under their saved name, found by that
+name, number or either address; `whatsapp_thread` merges both addresses by
+time, and `whatsapp_send` takes a name, number or either address and sends to
+the address their latest incoming message came from. A LID with no known
+number shows its push name, then its number. Nothing here sends a message.
+
 The one thing the extension shows is its **status line** in Settings →
 Extensions: "Linked · 12 chats · 3 unread", "Not linked: ask a session to link
 WhatsApp", "Linking: follow the Link WhatsApp dialog", "Linked ·

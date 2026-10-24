@@ -23,6 +23,9 @@ export const PACING = {
   typingMaxMs: 8_000,
   /** History requests (`fetchMessageHistory`) are at least this far apart. */
   historyGapMs: 10_000,
+  /** Looking up the phone number behind a LID: one lookup per this long (+-`jitter`), at most `lookupsPerRun` a run. */
+  lookupGapMs: 3_000,
+  lookupsPerRun: 200,
   /** Reconnecting after a drop: 1 s, 2 s, 4 s, ... up to this, each +-20 % so many hosts do not line up. */
   reconnectFirstMs: 1_000,
   reconnectMaxMs: 300_000,
@@ -61,6 +64,11 @@ export function backoffMs(attempt: number, random: number): number {
     PACING.reconnectFirstMs * 2 ** Math.min(attempt, 20),
   );
   return Math.min(PACING.reconnectMaxMs, Math.round(base * (0.8 + 0.4 * random)));
+}
+
+/** The wait between two LID lookups: the base gap +-40 %. */
+export function lookupGapMs(random: number): number {
+  return Math.round(PACING.lookupGapMs * (1 + PACING.jitter * (2 * random - 1)));
 }
 
 /** How long "composing" shows before a message of `length` characters. */

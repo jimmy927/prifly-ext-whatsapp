@@ -151,11 +151,8 @@ export function exportTool(wa: WhatsApp): ExtensionTool {
             )
           : new Map<string, string>();
       const name = store.nameOf(jid);
-      const body = threadMarkdown(
-        `${name} (${jid})`,
-        messages,
-        files,
-        (message) => message.senderName || store.nameOf(message.sender),
+      const body = threadMarkdown(`${name} (${jid})`, messages, files, (message) =>
+        store.senderNameOf(message),
       );
       writeFileSync(path, `${body}\n`, { mode: 0o600 });
       const first = messages[0];
