@@ -6,8 +6,8 @@
   "description": "A prifly extension: your own WhatsApp as a linked device, read in sessions and answered only with your approval.",
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
-    "check": "biome check ."
+    "typecheck": "bun --bun tsc --noEmit",
+    "check": "bun --bun biome check ."
   },
   "dependencies": {
     "baileys": "7.0.0-rc14"
