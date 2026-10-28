@@ -4,6 +4,18 @@
  * there; a test hands in a fake of the same shape.
  */
 
+import type { ConfirmSpec, ExtensionApi } from "@prifly/extension-api";
+
+/**
+ * prifly's api with `confirmEdit` (feature "confirm-edit"), which the published
+ * `@prifly/extension-api` does not declare yet: `confirm` with `content` drawn
+ * as an editable text area. Confirm answers the text as the reader left it;
+ * null is whatever `confirm` would answer false to.
+ */
+export type EditableApi = ExtensionApi & {
+  confirmEdit?(spec: ConfirmSpec & { content: string }): Promise<string | null>;
+};
+
 /** A message as Baileys hands it over; only the fields we read, all loosely typed. */
 export type RawMessage = {
   key?: {

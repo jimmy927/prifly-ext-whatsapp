@@ -9,6 +9,7 @@ The WhatsApp extension works on the reader's own WhatsApp, linked to prifly as a
 - whatsapp_link: links WhatsApp; also unlinks, pauses and resumes sending.
 
 Every send shows the reader a card with the recipient and exactly what goes out, and goes out only when they confirm it. "Not done: you cancelled" means nothing was sent; do not send it again unless the reader asks.
+The reader may edit the text or caption on the card; the answer then says so and gives the text that was sent, and that text, not yours, is what went out. If they empty a text message, nothing is sent.
 
 Send to one recipient per call and only what the reader asked for. Never send in bulk, and never the same message to many chats.
 

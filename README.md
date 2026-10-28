@@ -20,7 +20,11 @@ session in plain words ("what's new on WhatsApp", "export my chat with Anna",
 
 Reads run at once. **Every send asks you first** on a confirm card over the
 session, showing the recipient and exactly the text, or the file and its
-caption; it goes out only when you click Confirm. Cancel, and the session is
+caption; it goes out only when you click Confirm. On a prifly that can edit on
+the card (feature "confirm-edit") the text or caption is an editable area and
+what you leave there is what goes out; the session is told you changed it and
+what was sent. Emptying a text sends nothing; emptying a caption sends the
+file without one. Cancel, and the session is
 told "Not done: you cancelled" and nothing is sent. Unlinking asks on a card
 too.
 
@@ -105,8 +109,9 @@ is offline) or "no" with the reason. Messages older than the "Keep messages for
 A prifly that offers `api.secrets` and `api.pair` (features "secrets" and
 "pair-dialog"); on an older one the status line says "WhatsApp needs a newer
 prifly" and no tool is registered. Sending and unlinking also need `api.confirm`
-(feature "confirm"): without it they refuse and nothing is sent. The status
-line needs `api.status` (feature "status").
+(feature "confirm"): without it they refuse and nothing is sent. Editing on
+the card needs `api.confirmEdit` (feature "confirm-edit"); without it the card
+only confirms or cancels. The status line needs `api.status` (feature "status").
 
 ## Development
 

@@ -4,7 +4,7 @@
  * per activation; the tools and the status line talk to it.
  */
 
-import type { ExtensionApi, ExtensionSecretsApi, PairHandle } from "@prifly/extension-api";
+import type { ExtensionSecretsApi, PairHandle } from "@prifly/extension-api";
 import { type AuthStore, clearAuth, meOf, openAuthStore } from "./auth-store";
 import { ingest } from "./ingest";
 import { LINKED_SHOWN_MS, openPairDialog, phoneDigits } from "./link";
@@ -22,7 +22,14 @@ import {
 } from "./pacing";
 import { loadState, type State, saveState } from "./state";
 import { MessageStore } from "./store";
-import type { ConnectionUpdate, OutgoingContent, RawMessage, Runtime, WaSocket } from "./types";
+import type {
+  ConnectionUpdate,
+  EditableApi,
+  OutgoingContent,
+  RawMessage,
+  Runtime,
+  WaSocket,
+} from "./types";
 
 export type LinkState = "unlinked" | "linking" | "connecting" | "connected" | "reconnecting";
 
@@ -82,12 +89,12 @@ export class WhatsApp {
   private readonly lookedUp = new Set<string>();
   private backfilling = false;
 
-  readonly api: ExtensionApi;
+  readonly api: EditableApi;
   readonly clock: Clock;
   private readonly secrets: ExtensionSecretsApi;
   private readonly runtime: Runtime;
 
-  constructor(api: ExtensionApi, secrets: ExtensionSecretsApi, runtime: Runtime, clock: Clock) {
+  constructor(api: EditableApi, secrets: ExtensionSecretsApi, runtime: Runtime, clock: Clock) {
     this.api = api;
     this.secrets = secrets;
     this.runtime = runtime;

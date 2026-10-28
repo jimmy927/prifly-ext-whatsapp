@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kindOf } from "../send";
+import { EDITABLE_FEATURES } from "./fake-api";
 import { type Harness, linkThroughDialog, seedChat, start } from "./harness";
 
 const ANNA = "46700000001@s.whatsapp.net";
@@ -19,6 +20,15 @@ async function linked(): Promise<Harness> {
   running = h;
   await linkThroughDialog(h);
   // Waits (typing, pacing) pass at once unless a test moves the clock itself.
+  h.clock.auto = true;
+  return h;
+}
+
+/** A linked harness on a prifly that lets the reader edit on the confirm card. */
+async function linkedEditable(): Promise<Harness> {
+  const h = await start({ features: EDITABLE_FEATURES });
+  running = h;
+  await linkThroughDialog(h);
   h.clock.auto = true;
   return h;
 }
@@ -91,6 +101,100 @@ describe("whatsapp_send asks first", () => {
       "cannot show a confirm card",
     );
     expect(h.sock().sent).toHaveLength(0);
+  });
+});
+
+describe("whatsapp_send where the reader can edit on the card", () => {
+  test("the text is the editable content, and the edited text is what goes out and is paced", async () => {
+    const h = await linkedEditable();
+    seedChat(h.sock(), ANNA, "Anna", ["question?"]);
+    h.fake.answerConfirmEdit((spec) => {
+      expect(spec.content).toBe("hello there");
+      return "hello Anna, how are you";
+    });
+    const answer = await h.fake.callTool("whatsapp_send", {
+      chat: ANNA,
+      text: "hello there",
+      reply_to: "M1",
+    });
+    const [card] = h.fake.confirms;
+    expect(card?.title).toBe("Send a WhatsApp message");
+    expect(card?.summary).toBe("Send a WhatsApp message to Anna.");
+    expect(card?.details).toBe(
+      `To: Anna (+46700000001)\nIn reply to: Anna: question?\nChat id: ${ANNA}`,
+    );
+    expect(h.sock().sent.map((each) => each.content)).toEqual([
+      { text: "hello Anna, how are you" },
+    ]);
+    expect(h.sock().sent[0]?.quoted?.key?.id).toBe("M1");
+    expect(h.clock.waits).toContain("hello Anna, how are you".length * 35);
+    expect(answer).toContain("Message id: SENT1");
+    expect(answer).toContain("The reader edited the text before it was sent.");
+    expect(answer).toEndWith("The text sent:\nhello Anna, how are you");
+  });
+
+  test("unedited: sent as it was and answered as without editing", async () => {
+    const h = await linkedEditable();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirmEdit((spec) => spec.content);
+    const answer = await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello there" });
+    expect(h.sock().sent.map((each) => each.content)).toEqual([{ text: "hello there" }]);
+    expect(answer).not.toContain("edited");
+    expect(answer).toEndWith("Message id: SENT1");
+  });
+
+  test("cancelled (null): nothing is sent", async () => {
+    const h = await linkedEditable();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirmEdit(null);
+    expect(await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello" })).toBe(
+      "Not done: you cancelled",
+    );
+    expect(h.fake.confirms).toHaveLength(1);
+    expect(h.sock().sent).toHaveLength(0);
+  });
+
+  test("a text emptied on the card is refused and nothing is sent", async () => {
+    const h = await linkedEditable();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirmEdit("  \n ");
+    const answer = await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello" });
+    expect(answer).toContain("Not sent: you emptied the message");
+    expect(h.sock().sent).toHaveLength(0);
+    expect(h.sock().calls).not.toContain("send");
+  });
+
+  test("a file caption is edited, or emptied to send with no caption", async () => {
+    const h = await linkedEditable();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    const path = aFile("cat.png");
+    h.fake.answerConfirmEdit("a better look");
+    const answer = await h.fake.callTool("whatsapp_send", { chat: ANNA, file: path, text: "look" });
+    const [card] = h.fake.confirms;
+    expect(card?.content).toBe("look");
+    expect(card?.title).toBe("Send a file on WhatsApp");
+    expect(card?.details).toContain("File: cat.png (image)");
+    expect(card?.details).toContain(`File path: ${path}`);
+    expect(answer).toContain("The reader edited the caption before it was sent.");
+    expect(answer).toEndWith("The caption sent:\na better look");
+    h.fake.answerConfirmEdit("");
+    const bare = await h.fake.callTool("whatsapp_send", { chat: ANNA, file: path, text: "look" });
+    expect(bare).toContain("It went out with no caption.");
+    const [first, second] = h.sock().sent.map((each) => each.content);
+    expect(first !== undefined && "image" in first && first.caption).toBe("a better look");
+    expect(second !== undefined && "image" in second).toBe(true);
+    expect(second !== undefined && "caption" in second).toBe(false);
+  });
+
+  test("an old prifly without confirm-edit falls back to confirm", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    h.fake.answerConfirmEdit("not used");
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello there" });
+    expect(h.fake.api.confirmEdit).toBeUndefined();
+    expect(h.fake.confirms[0]?.content).toBe("To: Anna (+46700000001)\n\nhello there");
+    expect(h.sock().sent.map((each) => each.content)).toEqual([{ text: "hello there" }]);
   });
 });
 

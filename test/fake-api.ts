@@ -1,8 +1,8 @@
 /**
  * A fake of prifly's `api` for this extension's tests: everything it is asked
  * to show, flag, log, register, confirm, put on its status line or pair is
- * kept to look at, `api.secrets` is a map, `api.confirm` answers what the test
- * says, and `api.pair` is a dialog the test can type a phone number into or
+ * kept to look at, `api.secrets` is a map, `api.confirm` and `api.confirmEdit`
+ * answer what the test says, and `api.pair` is a dialog the test can type a phone number into or
  * cancel.
  */
 
@@ -10,13 +10,13 @@ import type {
   ConfirmSpec,
   Decoration,
   DialogSpec,
-  ExtensionApi,
   ExtensionTool,
   PairHandle,
   PairSpec,
   PairUpdate,
   SettingValues,
 } from "@prifly/extension-api";
+import type { EditableApi } from "../types";
 
 /** A queue read as an async iterable, closed by `end`. */
 class Phones implements AsyncIterable<string> {
@@ -66,7 +66,7 @@ export type FakePair = {
 };
 
 export type FakeApi = {
-  api: ExtensionApi;
+  api: EditableApi;
   tools: () => ExtensionTool[];
   /** Calls one registered tool the way a session would. */
   callTool: (
@@ -89,6 +89,13 @@ export type FakeApi = {
   statuses: string[];
   /** What `api.confirm` answers from now on: true for Confirm, false for Cancel, or a function of the card. */
   answerConfirm: (answer: boolean | ((spec: ConfirmSpec) => boolean)) => void;
+  /**
+   * What `api.confirmEdit` answers from now on: the text the reader left in the area,
+   * null for Cancel, or a function of the card. Starts as null.
+   */
+  answerConfirmEdit: (
+    answer: string | null | ((spec: ConfirmSpec & { content: string }) => string | null),
+  ) => void;
 };
 
 export const ALL_FEATURES = [
@@ -100,6 +107,9 @@ export const ALL_FEATURES = [
   "confirm",
   "status",
 ];
+
+/** What a prifly that can also edit on its confirm card offers. */
+export const EDITABLE_FEATURES = [...ALL_FEATURES, "confirm-edit"];
 
 function fakePair(spec: PairSpec): { pair: FakePair; handle: PairHandle } {
   const phones = new Phones();
@@ -142,18 +152,23 @@ export function fakeApi(
   let confirmAnswer: boolean | ((spec: ConfirmSpec) => boolean) = false;
   const secrets = new Map<string, string>();
   const features = options.features ?? ALL_FEATURES;
-  const fake: Omit<FakeApi, "api" | "tools" | "callTool" | "answerConfirm"> = {
-    shown: [],
-    flags: [],
-    notices: [],
-    logs: [],
-    secrets,
-    pairs: [],
-    dialogs: [],
-    confirms: [],
-    statuses: [],
-  };
-  const api: ExtensionApi = {
+  let confirmEditAnswer:
+    | string
+    | null
+    | ((spec: ConfirmSpec & { content: string }) => string | null) = null;
+  const fake: Omit<FakeApi, "api" | "tools" | "callTool" | "answerConfirm" | "answerConfirmEdit"> =
+    {
+      shown: [],
+      flags: [],
+      notices: [],
+      logs: [],
+      secrets,
+      pairs: [],
+      dialogs: [],
+      confirms: [],
+      statuses: [],
+    };
+  const api: EditableApi = {
     features,
     settings: options.settings ?? { historyDays: 30 },
     onSettings: () => undefined,
@@ -182,12 +197,18 @@ export function fakeApi(
     dialog: (async (spec: DialogSpec) => {
       fake.dialogs.push(spec);
       return null;
-    }) as ExtensionApi["dialog"],
+    }) as EditableApi["dialog"],
   };
   if (features.includes("confirm")) {
     api.confirm = async (spec) => {
       fake.confirms.push(spec);
       return typeof confirmAnswer === "function" ? confirmAnswer(spec) : confirmAnswer;
+    };
+  }
+  if (features.includes("confirm-edit")) {
+    api.confirmEdit = async (spec) => {
+      fake.confirms.push(spec);
+      return typeof confirmEditAnswer === "function" ? confirmEditAnswer(spec) : confirmEditAnswer;
     };
   }
   if (features.includes("status")) {
@@ -231,6 +252,9 @@ export function fakeApi(
     callTool,
     answerConfirm: (answer) => {
       confirmAnswer = answer;
+    },
+    answerConfirmEdit: (answer) => {
+      confirmEditAnswer = answer;
     },
     ...fake,
   };

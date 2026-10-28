@@ -2,13 +2,15 @@
  * `whatsapp_send` and `whatsapp_media`. A send goes to one chat, a person or
  * a group, by chat id: a text, or one local file with an optional caption.
  * Every send first shows the reader a confirm card with the recipient and
- * exactly what goes out, and nothing is sent unless they confirm; then it goes
- * through the pacing queue (`pacing.ts`).
+ * exactly what goes out, and nothing is sent unless they confirm; where prifly
+ * offers `confirmEdit` the reader can also change the text or caption on the
+ * card, and what they leave there is what goes out. Then it goes through the
+ * pacing queue (`pacing.ts`).
  */
 
 import { readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
-import type { ExtensionTool, ExtensionToolContext } from "@prifly/extension-api";
+import type { ConfirmSpec, ExtensionTool, ExtensionToolContext } from "@prifly/extension-api";
 import { MEDIA_LIMIT, saveMedia } from "./media";
 import { digitsOf, preview } from "./message";
 import { isGroupJid, isIgnoredJid, type MessageStore } from "./store";
@@ -18,6 +20,8 @@ import type { WhatsApp } from "./whatsapp";
 
 /** What a tool returns when the reader cancels its confirm card. */
 export const CANCELLED = "Not done: you cancelled";
+/** What a text message answers when the reader emptied it on the card. */
+const EMPTIED = "Not sent: you emptied the message on the card, so there is nothing to send";
 /** A send that would wait longer than this is reported as queued rather than awaited. */
 const AWAIT_SEND_MS = 90_000;
 /** The largest file sent: WhatsApp's own limit for media. */
@@ -174,6 +178,17 @@ function card(send: Send): { title: string; summary: string; content: string; de
   };
 }
 
+/**
+ * The confirm card with `content` as the editable text: the message or the
+ * caption alone, so the recipient, the quoted message and the file name move
+ * to `details` beside the technical part.
+ */
+function editableCard(send: Send): ConfirmSpec & { content: string } {
+  // The card of a send with no text: who, the quote and the file, and no caption line.
+  const { title, summary, content, details } = card({ ...send, message: "" });
+  return { title, summary, content: send.message, details: `${content.trim()}\n${details}` };
+}
+
 /** The quoted message for `reply_to`, or why there is none. */
 function quotedFor(wa: WhatsApp, store: MessageStore, jid: string, id: string): Send["quoted"] {
   const found = store.message(jid, id);
@@ -230,6 +245,10 @@ export function sendTool(wa: WhatsApp): ExtensionTool {
     call: async (args, ctx) => {
       const send = prepare(wa, args);
       wa.preflightSend();
+      // Audio carries no caption, so it has nothing for the reader to edit.
+      if (wa.api.confirmEdit !== undefined && send.file?.kind !== "audio") {
+        return await sendEdited(wa, ctx, send, wa.api.confirmEdit(editableCard(send)));
+      }
       if (wa.api.confirm === undefined) {
         throw new Error("Not sent: this prifly cannot show a confirm card; update prifly first.");
       }
@@ -237,6 +256,25 @@ export function sendTool(wa: WhatsApp): ExtensionTool {
       return await queue(wa, ctx, send);
     },
   };
+}
+
+/** Sends what the reader left in the card's text area (`answer`), and says if they changed it. */
+async function sendEdited(
+  wa: WhatsApp,
+  ctx: ExtensionToolContext,
+  send: Send,
+  answer: Promise<string | null>,
+): Promise<string> {
+  const answered = await answer;
+  if (answered === null) return CANCELLED;
+  // Trimmed as `prepare` trims the given text.
+  const message = answered.trim();
+  if (send.file === null && message === "") return EMPTIED;
+  const sent = await queue(wa, ctx, { ...send, message });
+  if (message === send.message) return sent;
+  const what = send.file === null ? "text" : "caption";
+  const final = message === "" ? "It went out with no caption." : `The ${what} sent:\n${message}`;
+  return `${sent}\nThe reader edited the ${what} before it was sent. ${final}`;
 }
 
 async function queue(wa: WhatsApp, ctx: ExtensionToolContext, send: Send): Promise<string> {
