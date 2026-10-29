@@ -252,12 +252,15 @@ describe("unlinking", () => {
   });
 
   // Windows has no POSIX file modes.
-  test.skipIf(process.platform === "win32")("the message store file is private (0600)", async () => {
-    const h = await begin();
-    await linkThroughDialog(h);
-    const mode = statSync(join(h.folder, "messages.db")).mode & 0o777;
-    expect(mode).toBe(0o600);
-  });
+  test.skipIf(process.platform === "win32")(
+    "the message store file is private (0600)",
+    async () => {
+      const h = await begin();
+      await linkThroughDialog(h);
+      const mode = statSync(join(h.folder, "messages.db")).mode & 0o777;
+      expect(mode).toBe(0o600);
+    },
+  );
 
   test("Pause and Resume sending toggle and persist", async () => {
     const h = await begin();
