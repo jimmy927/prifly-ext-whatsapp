@@ -6,6 +6,16 @@
 
 import type { ConfirmSpec, ExtensionApi } from "@prifly/extension-api";
 
+/** A picture shown on a confirm card. */
+export type CardImage = { mimeType: string; bytes: Uint8Array; name?: string };
+
+/**
+ * A confirm card with `images` (drawn on the card), which the published
+ * `@prifly/extension-api` does not declare yet. A prifly that does not know
+ * the field ignores it.
+ */
+export type CardSpec = ConfirmSpec & { images?: CardImage[] };
+
 /**
  * prifly's api with `confirmEdit` (feature "confirm-edit"), which the published
  * `@prifly/extension-api` does not declare yet: `confirm` with `content` drawn
@@ -13,7 +23,8 @@ import type { ConfirmSpec, ExtensionApi } from "@prifly/extension-api";
  * null is whatever `confirm` would answer false to.
  */
 export type EditableApi = ExtensionApi & {
-  confirmEdit?(spec: ConfirmSpec & { content: string }): Promise<string | null>;
+  confirm?(spec: CardSpec): Promise<boolean>;
+  confirmEdit?(spec: CardSpec & { content: string }): Promise<string | null>;
 };
 
 /** A message as Baileys hands it over; only the fields we read, all loosely typed. */

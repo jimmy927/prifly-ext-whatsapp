@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kindOf } from "../send";
@@ -274,6 +274,40 @@ describe("whatsapp_send content", () => {
     expect(card?.content).toContain("Caption:\nlook");
     const content = h.sock().sent[0]?.content;
     expect(content !== undefined && "image" in content && content.caption).toBe("look");
+  });
+
+  test("a picture's card carries the picture; a document's and a video's card carry none", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    const png = aFile("cat.png", 7);
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, file: png });
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, file: aFile("report.pdf") });
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, file: aFile("clip.mp4") });
+    const [picture, document, video] = h.fake.confirms;
+    expect(picture?.images).toEqual([
+      { mimeType: "image/png", bytes: new Uint8Array(readFileSync(png)), name: "cat.png" },
+    ]);
+    expect(picture?.images?.[0]?.bytes).toHaveLength(7);
+    expect(document?.images).toBeUndefined();
+    expect(video?.images).toBeUndefined();
+    expect(document !== undefined && "images" in document).toBe(false);
+  });
+
+  test("the editable card carries the picture too, and none for a document or video", async () => {
+    const h = await linkedEditable();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirmEdit("look");
+    const png = aFile("cat.png", 7);
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, file: png, text: "look" });
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, file: aFile("report.pdf") });
+    await h.fake.callTool("whatsapp_send", { chat: ANNA, file: aFile("clip.mp4") });
+    const [picture, document, video] = h.fake.confirms;
+    expect(picture?.images).toEqual([
+      { mimeType: "image/png", bytes: new Uint8Array(readFileSync(png)), name: "cat.png" },
+    ]);
+    expect(document?.images).toBeUndefined();
+    expect(video?.images).toBeUndefined();
   });
 
   test("a PDF goes as a document with its name, audio carries no caption", async () => {
