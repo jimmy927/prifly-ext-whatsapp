@@ -16,7 +16,7 @@ import type {
   PairUpdate,
   SettingValues,
 } from "@prifly/extension-api";
-import type { EditableApi } from "../types";
+import type { CardSpec, EditableApi } from "../types";
 
 /** A queue read as an async iterable, closed by `end`. */
 class Phones implements AsyncIterable<string> {
@@ -84,7 +84,7 @@ export type FakeApi = {
   pairs: FakePair[];
   dialogs: DialogSpec[];
   /** Every confirm card the extension showed, in order. */
-  confirms: ConfirmSpec[];
+  confirms: CardSpec[];
   /** Every status line the extension set, in order. */
   statuses: string[];
   /** What `api.confirm` answers from now on: true for Confirm, false for Cancel, or a function of the card. */

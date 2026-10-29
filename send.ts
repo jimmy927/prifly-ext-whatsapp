@@ -10,12 +10,12 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
-import type { ConfirmSpec, ExtensionTool, ExtensionToolContext } from "@prifly/extension-api";
+import type { ExtensionTool, ExtensionToolContext } from "@prifly/extension-api";
 import { MEDIA_LIMIT, saveMedia } from "./media";
 import { digitsOf, preview } from "./message";
 import { isGroupJid, isIgnoredJid, type MessageStore } from "./store";
 import { mediaFolder, resolveChat, text } from "./tools";
-import type { OutgoingContent, RawMessage } from "./types";
+import type { CardSpec, OutgoingContent, RawMessage } from "./types";
 import type { WhatsApp } from "./whatsapp";
 
 /** What a tool returns when the reader cancels its confirm card. */
@@ -26,6 +26,10 @@ const EMPTIED = "Not sent: you emptied the message on the card, so there is noth
 const AWAIT_SEND_MS = 90_000;
 /** The largest file sent: WhatsApp's own limit for media. */
 const MOST_FILE_BYTES = 100_000_000;
+/** The largest picture shown on the confirm card. */
+const MOST_CARD_IMAGE_BYTES = 10_000_000;
+/** The picture types the confirm card can draw. */
+const CARD_IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -150,7 +154,7 @@ type Send = {
  * The confirm card. `summary` is one plain sentence, `content` is what the reader
  * wants to read (who, and exactly what goes out), `details` is only the technical part.
  */
-function card(send: Send): { title: string; summary: string; content: string; details: string } {
+function card(send: Send): CardSpec & { content: string; details: string } {
   const content = [`To: ${send.who}`];
   if (send.quoted !== undefined) content.push(`In reply to: ${send.quoted.line}`);
   const details = [`Chat id: ${send.jid}`];
@@ -175,7 +179,17 @@ function card(send: Send): { title: string; summary: string; content: string; de
     summary: `Send the file ${file.name} to ${send.name}${send.message === "" ? "" : " with a caption"}.`,
     content: content.join("\n"),
     details: details.join("\n"),
+    ...imagesOf(file),
   };
+}
+
+/** The picture of a file the card can draw, as the card's `images`; nothing for any other file. */
+function imagesOf(file: FileToSend): Pick<CardSpec, "images"> {
+  const base = (file.mime.split(";")[0] ?? "").trim();
+  if (file.kind !== "image" || !CARD_IMAGES.includes(base)) return {};
+  if (file.bytes > MOST_CARD_IMAGE_BYTES) return {};
+  const bytes: Uint8Array = readFileSync(file.path);
+  return { images: [{ mimeType: file.mime, bytes, name: file.name }] };
 }
 
 /**
@@ -183,10 +197,10 @@ function card(send: Send): { title: string; summary: string; content: string; de
  * caption alone, so the recipient, the quoted message and the file name move
  * to `details` beside the technical part.
  */
-function editableCard(send: Send): ConfirmSpec & { content: string } {
+function editableCard(send: Send): CardSpec & { content: string } {
   // The card of a send with no text: who, the quote and the file, and no caption line.
-  const { title, summary, content, details } = card({ ...send, message: "" });
-  return { title, summary, content: send.message, details: `${content.trim()}\n${details}` };
+  const { content, details, ...rest } = card({ ...send, message: "" });
+  return { ...rest, content: send.message, details: `${content.trim()}\n${details}` };
 }
 
 /** The quoted message for `reply_to`, or why there is none. */
