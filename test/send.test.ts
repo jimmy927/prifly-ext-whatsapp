@@ -2,9 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { generateWAMessageFromContent, proto } from "baileys";
+import { ACK_TIMEOUT_MS } from "../acks";
 import { kindOf } from "../send";
+import { loadBaileys } from "../socket";
+import type { RawMessage } from "../types";
 import { EDITABLE_FEATURES } from "./fake-api";
-import { type Harness, linkThroughDialog, seedChat, start } from "./harness";
+import { type Harness, linkThroughDialog, seedChat, settle, start } from "./harness";
 
 const ANNA = "46700000001@s.whatsapp.net";
 const GROUP = "120363000000000001@g.us";
@@ -345,5 +349,147 @@ describe("whatsapp_send pacing", () => {
     await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "two" });
     expect(h.sock().sent.map((each) => each.text)).toEqual(["one", "two"]);
     expect(h.clock.time - sentAt).toBeGreaterThanOrEqual(20_000);
+  });
+});
+
+describe("whatsapp_send quoting a stored message", () => {
+  const LID_GROUP = "120363000000000002@g.us";
+  const MARYAM_LID = "900000000002@lid";
+  const MARYAM_PN = "46700000002@s.whatsapp.net";
+  const bytes = (length: number, seed: number) =>
+    Buffer.from(Array.from({ length }, (_, index) => (index * 37 + seed) % 256));
+  const MEDIA_KEY = bytes(32, 5);
+  const FILE_SHA = bytes(32, 11);
+  const FILE_ENC_SHA = bytes(32, 17);
+  const THUMBNAIL = bytes(300, 23);
+
+  test("an image from a LID participant is quoted with real bytes, identical to the original's, and the LID", async () => {
+    // Baileys' own codec: the bug was in what it does with a stored message.
+    const { codec } = await loadBaileys();
+    const h = await start({ codec });
+    running = h;
+    await linkThroughDialog(h);
+    h.clock.auto = true;
+    // As the store holds a message (the protobuf JSON form): bytes as base64,
+    // large numbers and enums as text.
+    h.sock().emit("messaging-history.set", {
+      chats: [{ id: LID_GROUP, name: "Partners", unreadCount: 0 }],
+      contacts: [],
+      messages: [
+        {
+          key: {
+            remoteJid: LID_GROUP,
+            id: "IMG1",
+            fromMe: false,
+            participant: MARYAM_LID,
+            participantAlt: MARYAM_PN,
+          },
+          message: {
+            imageMessage: {
+              mimetype: "image/jpeg",
+              caption: "I have the sandbox!",
+              fileSha256: FILE_SHA.toString("base64"),
+              fileLength: "38668",
+              mediaKey: MEDIA_KEY.toString("base64"),
+              fileEncSha256: FILE_ENC_SHA.toString("base64"),
+              mediaKeyTimestamp: "1793617173",
+              jpegThumbnail: THUMBNAIL.toString("base64"),
+              imageSourceType: "AI_GENERATED",
+              contextInfo: { pairedMediaType: "SD_IMAGE_PARENT" },
+            },
+          },
+          messageTimestamp: 1_800_000_000,
+          pushName: "Maryam",
+        },
+      ],
+    });
+    h.fake.answerConfirm(true);
+    await h.fake.callTool("whatsapp_send", { chat: LID_GROUP, text: "answer", reply_to: "IMG1" });
+
+    const quoted = h.sock().sent[0]?.quoted;
+    expect(quoted?.key?.participant).toBe(MARYAM_LID);
+    expect(quoted?.key?.participantAlt).toBe(MARYAM_PN);
+    const image = quoted?.message?.["imageMessage"] as Record<string, unknown>;
+    for (const [field, want] of [
+      ["mediaKey", MEDIA_KEY],
+      ["fileSha256", FILE_SHA],
+      ["fileEncSha256", FILE_ENC_SHA],
+      ["jpegThumbnail", THUMBNAIL],
+    ] as const) {
+      expect(image[field]).toBeInstanceOf(Uint8Array);
+      expect(Buffer.from(image[field] as Uint8Array).equals(want)).toBe(true);
+    }
+
+    // The reply as Baileys builds it from that quote: the quoted image on the
+    // wire and in the stored copy carries the original's bytes, and the LID.
+    const reply = generateWAMessageFromContent(
+      LID_GROUP,
+      { extendedTextMessage: { text: "answer" } },
+      { quoted: quoted as never, userJid: "46701234567@s.whatsapp.net" },
+    );
+    const wire = proto.Message.decode(proto.Message.encode(reply.message as never).finish());
+    const context = wire.extendedTextMessage?.contextInfo;
+    expect(context?.participant).toBe(MARYAM_LID);
+    expect(context?.stanzaId).toBe("IMG1");
+    const sentImage = context?.quotedMessage?.imageMessage;
+    expect(Buffer.from(sentImage?.mediaKey ?? []).equals(MEDIA_KEY)).toBe(true);
+    expect(Buffer.from(sentImage?.jpegThumbnail ?? []).equals(THUMBNAIL)).toBe(true);
+    expect(String(sentImage?.fileLength)).toBe("38668");
+    expect(sentImage?.imageSourceType).toBe(
+      proto.Message.ImageMessage.ImageSourceType.AI_GENERATED,
+    );
+    const storedReply = (codec.parse(codec.stringify(reply)) as RawMessage).message?.[
+      "extendedTextMessage"
+    ] as { contextInfo: { quotedMessage: { imageMessage: Record<string, unknown> } } };
+    const storedQuote = storedReply.contextInfo.quotedMessage.imageMessage;
+    expect(storedQuote["mediaKey"]).toBe(MEDIA_KEY.toString("base64"));
+    expect(storedQuote["jpegThumbnail"]).toBe(THUMBNAIL.toString("base64"));
+  });
+});
+
+describe("whatsapp_send and the server's ack", () => {
+  test("refused by the server: the send reports the failure, not Sent", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    h.sock().ackWith = "479";
+    const answer = h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello" });
+    await expect(answer).rejects.toThrow("Not sent: WhatsApp refused message SENT1 (error 479).");
+  });
+
+  test("no ack in time: the send reports the failure, not Sent", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    h.sock().ackWith = null;
+    const answer = h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello" });
+    await expect(answer).rejects.toThrow(
+      `Not confirmed: WhatsApp did not acknowledge message SENT1 within ${ACK_TIMEOUT_MS / 1000} s`,
+    );
+    expect(h.clock.waits).toContain(ACK_TIMEOUT_MS);
+    // The queue goes on: the next send, acked, is Sent.
+    h.sock().ackWith = "ok";
+    expect(await h.fake.callTool("whatsapp_send", { chat: ANNA, text: "again" })).toContain(
+      "Message id: SENT2",
+    );
+  });
+
+  test("an ack that comes after sendMessage answered still counts", async () => {
+    const h = await linked();
+    seedChat(h.sock(), ANNA, "Anna", ["hej"]);
+    h.fake.answerConfirm(true);
+    h.sock().ackWith = null;
+    // Typing passes at once; the ack's timeout waits for the clock.
+    h.clock.autoUpTo = ACK_TIMEOUT_MS - 1;
+    let answered: string | null = null;
+    const answer = h.fake.callTool("whatsapp_send", { chat: ANNA, text: "hello" });
+    void answer.then((text) => {
+      answered = text;
+    });
+    await settle();
+    expect(h.sock().sent).toHaveLength(1);
+    expect(answered).toBeNull();
+    h.sock().ack("SENT1");
+    expect(await answer).toContain("Sent to Anna (+46700000001). Message id: SENT1");
   });
 });

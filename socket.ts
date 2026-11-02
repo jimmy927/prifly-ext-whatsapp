@@ -40,6 +40,13 @@ export async function loadBaileys(): Promise<Runtime> {
       type === "app-state-sync-key" && value !== null && typeof value === "object"
         ? proto.Message.AppStateSyncKeyData.fromObject(value as object)
         : value,
+    reviveMessage: (value) => {
+      const stored = value as RawMessage;
+      const revived = proto.WebMessageInfo.fromObject(stored as object) as unknown as RawMessage;
+      // The proto's key has no room for the alternate addresses and the addressing mode.
+      revived.key = stored.key ?? null;
+      return revived;
+    },
   };
 
   const makeSocket = (options: SocketOptions): WaSocket => {
@@ -79,6 +86,13 @@ export async function loadBaileys(): Promise<Runtime> {
           {},
           { reuploadRequest: sock.updateMediaMessage, logger: logger as never },
         ),
+      // The server answers every message stanza with an ack node; Baileys only
+      // raises an event (messages.update, status ERROR) for one with an error.
+      onAck: (handler) => {
+        sock.ws.on("CB:ack,class:message", (node: { attrs: Record<string, string | undefined> }) =>
+          handler({ id: node.attrs["id"] ?? "", error: node.attrs["error"] ?? null }),
+        );
+      },
     };
   };
 

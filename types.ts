@@ -117,7 +117,15 @@ export type WaSocket = {
   updateMediaMessage(message: RawMessage): Promise<RawMessage>;
   /** The media of a message, decrypted. */
   downloadMedia(message: RawMessage): Promise<Uint8Array>;
+  /**
+   * Calls `handler` with the server's ack of each message this device sends:
+   * `error` is the code it refused the message with, or null when it took it.
+   */
+  onAck(handler: (ack: ServerAck) => void): void;
 };
+
+/** The server's answer to one sent message. */
+export type ServerAck = { id: string; error: string | null };
 
 /** Signal keys by type and id, as Baileys' `SignalKeyStore` reads and writes them. */
 export type KeyStore = {
@@ -135,6 +143,13 @@ export type Codec = {
   initCreds(): Record<string, unknown>;
   /** Some key types need turning back into the library's own class. */
   reviveKey(type: string, value: unknown): unknown;
+  /**
+   * A parsed stored message as the library's own message class. A stored
+   * message holds its bytes as base64 text, its large numbers and enums as
+   * text (the protobuf JSON form); this turns them back into bytes, numbers
+   * and enum values, so the message can be quoted. The key is kept as stored.
+   */
+  reviveMessage(value: unknown): RawMessage;
 };
 
 export type SocketOptions = {

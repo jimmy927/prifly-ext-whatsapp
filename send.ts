@@ -209,8 +209,10 @@ function quotedFor(wa: WhatsApp, store: MessageStore, jid: string, id: string): 
   if (found === null)
     throw new Error(`Not sent: reply_to: no message ${id} in this chat. See whatsapp_thread.`);
   const who = found.fromMe ? "Me" : store.senderNameOf(found);
+  const { codec } = wa.mediaTarget();
   return {
-    raw: wa.mediaTarget().codec.parse(found.raw) as RawMessage,
+    // Revived, not just parsed: Baileys copies the quoted message into the reply as it finds it.
+    raw: codec.reviveMessage(codec.parse(found.raw)),
     line: `${who}: ${preview(found, 120)}`,
   };
 }
@@ -304,7 +306,10 @@ async function queue(wa: WhatsApp, ctx: ExtensionToolContext, send: Send): Promi
     ctx.signal.addEventListener("abort", () => resolve(null)),
   );
   const id = await Promise.race([sent, aborted]);
-  return id === null ? queued : `${queued} Sent to ${send.who}. Message id: ${id}`;
+  if (id !== null) return `${queued} Sent to ${send.who}. Message id: ${id}`;
+  // No one waits for the answer any more: a send WhatsApp refuses later is logged, as when queued.
+  sent.catch((caught) => wa.api.log("send_failed", { message: String(caught) }));
+  return queued;
 }
 
 export function mediaTool(wa: WhatsApp): ExtensionTool {

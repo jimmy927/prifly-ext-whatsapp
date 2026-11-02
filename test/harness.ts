@@ -15,6 +15,7 @@ import type {
   OutgoingContent,
   RawMessage,
   Runtime,
+  ServerAck,
   SocketOptions,
   WaEvents,
   WaSocket,
@@ -99,6 +100,13 @@ export class FakeSocket implements WaSocket {
   ended = false;
   loggedOut = false;
   failDownload = false;
+  /**
+   * How the server answers each send: "ok" takes it, an error code refuses it,
+   * null never answers. The ack comes before sendMessage answers, as it can
+   * on a real socket; with null the test can `ack` by hand.
+   */
+  ackWith: "ok" | string | null = "ok";
+  private readonly ackHandlers: ((ack: ServerAck) => void)[] = [];
   /** What fetchMessageHistory delivers: called when the extension asks. */
   onHistoryRequest: () => void = () => undefined;
 
@@ -120,11 +128,22 @@ export class FakeSocket implements WaSocket {
     this.calls.push("send");
     const text = "text" in content ? content.text : "caption" in content ? content.caption : "";
     this.sent.push({ jid, text: text ?? "", quoted: options?.quoted, content });
+    const id = `SENT${this.sent.length}`;
+    if (this.ackWith !== null) this.ack(id, this.ackWith === "ok" ? null : this.ackWith);
     return {
-      key: { remoteJid: jid, id: `SENT${this.sent.length}`, fromMe: true },
+      key: { remoteJid: jid, id, fromMe: true },
       message: { conversation: text || "[file]" },
       messageTimestamp: 1_800_000_000,
     };
+  }
+
+  onAck(handler: (ack: ServerAck) => void): void {
+    this.ackHandlers.push(handler);
+  }
+
+  /** The server acks message `id`: taken, or refused with `error`. */
+  ack(id: string, error: string | null = null): void {
+    for (const handler of this.ackHandlers) handler({ id, error });
   }
 
   async requestPairingCode(digits: string): Promise<string> {
@@ -192,6 +211,7 @@ export const fakeCodec: Codec = {
   parse: (text) => JSON.parse(text),
   initCreds: () => ({ noiseKey: "n", registered: false }),
   reviveKey: (_type, value) => value,
+  reviveMessage: (value) => value as RawMessage,
 };
 
 export type Harness = {
@@ -213,6 +233,8 @@ export async function start(
     secrets?: Record<string, string>;
     features?: string[];
     settings?: Record<string, number>;
+    /** The codec in place of `fakeCodec`, e.g. Baileys' own from `loadBaileys`. */
+    codec?: Codec;
   } = {},
 ): Promise<Harness> {
   const folder = mkdtempSync(join(tmpdir(), "wa-test-"));
@@ -225,7 +247,7 @@ export async function start(
   const clock = new FakeClock();
   const sockets: FakeSocket[] = [];
   const runtime: Runtime = {
-    codec: fakeCodec,
+    codec: options.codec ?? fakeCodec,
     makeSocket: (socketOptions) => {
       const sock = new FakeSocket(socketOptions);
       sockets.push(sock);

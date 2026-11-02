@@ -5,6 +5,7 @@
  */
 
 import type { ExtensionSecretsApi, PairHandle } from "@prifly/extension-api";
+import { ACK_TIMEOUT_MS, ServerAcks } from "./acks";
 import { type AuthStore, clearAuth, meOf, openAuthStore } from "./auth-store";
 import { ingest } from "./ingest";
 import { LINKED_SHOWN_MS, openPairDialog, phoneDigits } from "./link";
@@ -88,6 +89,7 @@ export class WhatsApp {
   /** LIDs already looked up in this run of the extension: each is asked about once. */
   private readonly lookedUp = new Set<string>();
   private backfilling = false;
+  private readonly acks: ServerAcks;
 
   readonly api: EditableApi;
   readonly clock: Clock;
@@ -102,6 +104,7 @@ export class WhatsApp {
     this.data = loadState(api.folder);
     this.queue = new SendQueue(clock);
     this.history = new HistoryLimiter(clock);
+    this.acks = new ServerAcks(clock);
   }
 
   get linked(): boolean {
@@ -244,7 +247,9 @@ export class WhatsApp {
 
   /**
    * Queues one message for `jid` through the pacing queue; `sent` resolves with
-   * the message id. Throws, with the reason, if sending is paused or a cap is reached.
+   * the message id once the server has taken it, and rejects, with the reason,
+   * when the server refuses it or does not answer within `ACK_TIMEOUT_MS`.
+   * Throws, with the reason, if sending is paused or a cap is reached.
    */
   queueSend(
     jid: string,
@@ -276,7 +281,17 @@ export class WhatsApp {
     if (stored !== null) this.store?.upsertMessage(stored);
     this.store?.markSeen(jid);
     this.onChange(false);
-    return result?.key?.id ?? "";
+    const id = result?.key?.id ?? "";
+    const ack = await this.acks.waitFor(id);
+    if (ack === null) {
+      throw new Error(
+        `Not confirmed: WhatsApp did not acknowledge message ${id} within ${ACK_TIMEOUT_MS / 1000} s, so it may not have arrived.`,
+      );
+    }
+    if (ack.error !== null) {
+      throw new Error(`Not sent: WhatsApp refused message ${id} (error ${ack.error}).`);
+    }
+    return id;
   }
 
   private openStore(): void {
@@ -328,6 +343,9 @@ export class WhatsApp {
     });
     sock.ev.on("connection.update", (update) => {
       if (generation === this.generation) void this.onConnection(update);
+    });
+    sock.onAck((ack) => {
+      if (generation === this.generation) this.acks.arrived(ack);
     });
   }
 

@@ -120,7 +120,8 @@ only confirms or cancels. The status line needs `api.status` (feature "status").
 `socket.ts` imports Baileys, and only when the extension is activated;
 everything else takes a socket factory, so the tests run against a fake socket
 and a fake `api` (`test/fake-api.ts`, with `confirm` and `status`) and never
-touch WhatsApp.
+touch WhatsApp; the quoting test uses Baileys' own codec and message builder,
+offline.
 
 | File | What it is |
 |---|---|
@@ -129,6 +130,7 @@ touch WhatsApp.
 | `auth-store.ts` | Baileys' auth state over `api.secrets` |
 | `store.ts`, `ingest.ts`, `message.ts` | The message store, filled from the socket's events |
 | `pacing.ts` | Every send-rate number, the send queue, history rate limit |
+| `acks.ts` | The server's ack of each send, which a send waits for before it reports Sent |
 | `tools.ts` | `whatsapp_chats`, `whatsapp_thread`, and what the tools share |
 | `export.ts`, `inbox.ts`, `send.ts`, `link-tool.ts` | `whatsapp_export`; `whatsapp_new`; `whatsapp_send` and `whatsapp_media`; `whatsapp_link` |
 | `status.ts` | The status line and its 15-minute throttle |
