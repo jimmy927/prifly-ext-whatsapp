@@ -85,11 +85,18 @@ export type WaEvents = {
 
 /** What one send carries: a text, or one file with an optional caption (audio has none). */
 export type OutgoingContent =
-  | { text: string }
-  | { image: Buffer; mimetype: string; caption?: string }
-  | { video: Buffer; mimetype: string; caption?: string }
+  | { text: string; mentions?: string[] }
+  | { image: Buffer; mimetype: string; caption?: string; mentions?: string[] }
+  | { video: Buffer; mimetype: string; caption?: string; mentions?: string[] }
   | { audio: Buffer; mimetype: string }
-  | { document: Buffer; mimetype: string; fileName: string; caption?: string };
+  | { document: Buffer; mimetype: string; fileName: string; caption?: string; mentions?: string[] };
+
+/** One member of a group as its metadata lists it: `id` is the address the group uses, the others the person's other addresses. */
+export type GroupParticipant = {
+  id: string;
+  lid?: string | null;
+  phoneNumber?: string | null;
+};
 
 export type WaSocket = {
   /** EventEmitter-like. */
@@ -108,6 +115,8 @@ export type WaSocket = {
   ): Promise<string>;
   /** The phone-number jid WhatsApp knows for a LID jid, or null. */
   pnForLid(lid: string): Promise<string | null>;
+  /** The members of a group, as its metadata lists them. */
+  groupParticipants(jid: string): Promise<GroupParticipant[]>;
   presenceSubscribe(jid: string): Promise<void>;
   sendPresenceUpdate(presence: "composing" | "paused", jid?: string): Promise<void>;
   /** Closes the connection but keeps the link. */

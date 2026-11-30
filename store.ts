@@ -331,6 +331,21 @@ export class MessageStore {
   }
 
   /**
+   * Every name a person goes by, over both addresses: saved names, push names,
+   * then the names their messages came with (a group member's name is often
+   * only there). Never the number.
+   */
+  knownNames(jid: string): string[] {
+    const { saved, pushed } = this.namesOf(jid);
+    const rows = this.db
+      .query(
+        "SELECT DISTINCT sender_name AS name FROM messages WHERE sender IN (?, ?) AND from_me = 0 AND sender_name <> ''",
+      )
+      .all(...this.pairOf(jid)) as Row[];
+    return [...new Set([...saved, ...pushed, ...rows.map((row) => String(row["name"]))])];
+  }
+
+  /**
    * What a chat is called: a saved name on either of the person's addresses,
    * else the name they write under, else their number.
    */

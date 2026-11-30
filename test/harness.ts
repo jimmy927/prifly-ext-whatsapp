@@ -12,6 +12,7 @@ import { activate } from "../index";
 import type { Clock } from "../pacing";
 import type {
   Codec,
+  GroupParticipant,
   OutgoingContent,
   RawMessage,
   Runtime,
@@ -176,6 +177,15 @@ export class FakeSocket implements WaSocket {
     this.lookups.push(lid);
     if (this.failLookup) throw new Error("lookup failed");
     return this.lidMap.get(lid) ?? null;
+  }
+
+  /** The members each group's metadata lists. */
+  readonly groups = new Map<string, GroupParticipant[]>();
+
+  async groupParticipants(jid: string): Promise<GroupParticipant[]> {
+    const found = this.groups.get(jid);
+    if (found === undefined) throw new Error(`no group metadata for ${jid}`);
+    return found;
   }
 
   async presenceSubscribe(jid: string): Promise<void> {

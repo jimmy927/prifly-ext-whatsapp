@@ -73,6 +73,12 @@ export async function loadBaileys(): Promise<Runtime> {
       fetchMessageHistory: (count, key, timestampMs) =>
         sock.fetchMessageHistory(count, key as never, timestampMs),
       pnForLid: (lid) => sock.signalRepository.lidMapping.getPNForLID(lid),
+      groupParticipants: async (jid) =>
+        (await sock.groupMetadata(jid)).participants.map((each) => ({
+          id: each.id,
+          lid: each.lid ?? null,
+          phoneNumber: each.phoneNumber ?? null,
+        })),
       presenceSubscribe: (jid) => sock.presenceSubscribe(jid),
       sendPresenceUpdate: (presence, jid) => sock.sendPresenceUpdate(presence, jid),
       end: (error) => sock.end(error),

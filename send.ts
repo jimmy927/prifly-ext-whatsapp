@@ -12,10 +12,11 @@ import { readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
 import type { ExtensionTool, ExtensionToolContext } from "@prifly/extension-api";
 import { MEDIA_LIMIT, saveMedia } from "./media";
+import { labelOf, type Mention, resolveMentions, toShown, toWire } from "./mentions";
 import { digitsOf, preview } from "./message";
 import { isGroupJid, isIgnoredJid, type MessageStore } from "./store";
 import { mediaFolder, resolveChat, text } from "./tools";
-import type { CardSpec, OutgoingContent, RawMessage } from "./types";
+import type { CardSpec, OutgoingContent, RawMessage, WaSocket } from "./types";
 import type { WhatsApp } from "./whatsapp";
 
 /** What a tool returns when the reader cancels its confirm card. */
@@ -115,10 +116,12 @@ function fileToSend(path: string, mime: string): FileToSend {
 const megabytes = (bytes: number): string => `${(bytes / 1_000_000).toFixed(1)} MB`;
 
 /** What goes out, read from disk only once the reader has confirmed. */
-function contentOf(message: string, file: FileToSend | null): OutgoingContent {
-  if (file === null) return { text: message };
+function contentOf(message: string, file: FileToSend | null, mentions: Mention[]): OutgoingContent {
+  // No `mentions` key at all without mentions: the message is as it always was.
+  const tagged = mentions.length === 0 ? {} : { mentions: mentions.map((each) => each.jid) };
+  if (file === null) return { text: message, ...tagged };
   const data = readFileSync(file.path);
-  const caption = message === "" ? {} : { caption: message };
+  const caption = message === "" ? {} : { caption: message, ...tagged };
   switch (file.kind) {
     case "image":
       return { image: data, mimetype: file.mime, ...caption };
@@ -145,10 +148,16 @@ type Send = {
   name: string;
   /** The name with the phone number for a person, for the card's body and the tool's answer. */
   who: string;
+  /** The text or caption as it goes out: a mention is `@<user part of its jid>`. */
   message: string;
+  /** The people tagged; `message` holds the token of each. */
+  mentions: Mention[];
   file: FileToSend | null;
   quoted: { raw: RawMessage; line: string } | undefined;
 };
+
+/** The text or caption as the reader sees it: a mention is `@Name`. */
+const shownText = (send: Send): string => toShown(send.message, send.mentions);
 
 /**
  * The confirm card. `summary` is one plain sentence, `content` is what the reader
@@ -157,9 +166,16 @@ type Send = {
 function card(send: Send): CardSpec & { content: string; details: string } {
   const content = [`To: ${send.who}`];
   if (send.quoted !== undefined) content.push(`In reply to: ${send.quoted.line}`);
+  if (send.mentions.length > 0) {
+    const who = send.mentions.map((each) => labelOf(each, send.mentions));
+    content.push(`Mentions: ${who.join(", ")}`);
+  }
   const details = [`Chat id: ${send.jid}`];
+  if (send.mentions.length > 0) {
+    details.push(`Mentioned ids: ${send.mentions.map((each) => each.jid).join(", ")}`);
+  }
   if (send.file === null) {
-    content.push("", send.message);
+    content.push("", shownText(send));
     return {
       title: "Send a WhatsApp message",
       summary: `Send a WhatsApp message to ${send.name}.`,
@@ -169,7 +185,7 @@ function card(send: Send): CardSpec & { content: string; details: string } {
   }
   const { file } = send;
   content.push(`File: ${file.name} (${file.kind})`);
-  if (send.message !== "") content.push("Caption:", send.message);
+  if (send.message !== "") content.push("Caption:", shownText(send));
   details.push(
     `File path: ${file.path}`,
     `Sent as: ${file.kind}, ${file.mime}, ${megabytes(file.bytes)}`,
@@ -200,7 +216,7 @@ function imagesOf(file: FileToSend): Pick<CardSpec, "images"> {
 function editableCard(send: Send): CardSpec & { content: string } {
   // The card of a send with no text: who, the quote and the file, and no caption line.
   const { content, details, ...rest } = card({ ...send, message: "" });
-  return { ...rest, content: send.message, details: `${content.trim()}\n${details}` };
+  return { ...rest, content: shownText(send), details: `${content.trim()}\n${details}` };
 }
 
 /** The quoted message for `reply_to`, or why there is none. */
@@ -218,7 +234,7 @@ function quotedFor(wa: WhatsApp, store: MessageStore, jid: string, id: string): 
 }
 
 /** Everything a send is checked for before the reader is asked. */
-function prepare(wa: WhatsApp, args: Record<string, unknown>): Send {
+async function prepare(wa: WhatsApp, args: Record<string, unknown>): Promise<Send> {
   const store = wa.requireStore();
   const jid = recipientOf(store, text(args["chat"]));
   if (isIgnoredJid(jid))
@@ -237,15 +253,61 @@ function prepare(wa: WhatsApp, args: Record<string, unknown>): Send {
   }
   const replyTo = text(args["reply_to"]);
   const quoted = replyTo === "" ? undefined : quotedFor(wa, store, jid, replyTo);
+  const tagged = await taggedIn(wa, store, jid, args["mentions"], message, file);
   const { name, label } = recipientName(store, jid);
-  return { jid, name, who: label, message, file, quoted };
+  return { jid, name, who: label, message: tagged.text, mentions: tagged.mentions, file, quoted };
+}
+
+/** The `mentions` argument as a list of non-empty entries (a lone string is one entry). */
+function mentionSpecs(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  const list = typeof value === "string" ? [value] : value;
+  if (!Array.isArray(list) || list.some((each) => typeof each !== "string")) {
+    throw new Error("Not sent: mentions must be a list of jids, phone numbers or names.");
+  }
+  return list.map((each) => String(each).trim()).filter((each) => each !== "");
+}
+
+/**
+ * The text with its mentions: each mention resolved to a member of the group,
+ * and the text holding `@<user>` for each (see `toWire`). Without mentions the
+ * text is as given, and the group is not even asked about.
+ */
+async function taggedIn(
+  wa: WhatsApp,
+  store: MessageStore,
+  jid: string,
+  value: unknown,
+  message: string,
+  file: FileToSend | null,
+): Promise<{ text: string; mentions: Mention[] }> {
+  const specs = mentionSpecs(value);
+  if (specs.length === 0) return { text: message, mentions: [] };
+  if (!isGroupJid(jid)) {
+    throw new Error(
+      "Not sent: mentions only work in a group chat; this is a one-to-one chat. Leave mentions out and write the name in the text.",
+    );
+  }
+  if (file?.kind === "audio") {
+    throw new Error("Not sent: audio carries no text, so it cannot tag anyone.");
+  }
+  let participants: Awaited<ReturnType<WaSocket["groupParticipants"]>>;
+  try {
+    participants = await wa.requireSocket().groupParticipants(jid);
+  } catch (caught) {
+    const why = caught instanceof Error ? caught.message : String(caught);
+    throw new Error(`Not sent: mentions: cannot read the members of this group: ${why}`);
+  }
+  const resolved = resolveMentions(store, jid, specs, participants);
+  const { text: wire } = toWire(message, resolved, true);
+  return { text: wire, mentions: resolved };
 }
 
 export function sendTool(wa: WhatsApp): ExtensionTool {
   return {
     name: "whatsapp_send",
     description:
-      "Sends one WhatsApp message to one chat, a person or a group, by chat id (from whatsapp_chats), phone number or name: a text, or a local file (picture, video, audio or document, by its type) with an optional caption. The reader first sees a card with the recipient and exactly what goes out; it is sent only if they confirm, and if they cancel nothing is sent. Only chats with earlier messages; one recipient per call, never bulk. Sending is paced (one at a time, spaced out, capped per hour and day).",
+      "Sends one WhatsApp message to one chat, a person or a group, by chat id (from whatsapp_chats), phone number or name: a text, or a local file (picture, video, audio or document, by its type) with an optional caption. The reader first sees a card with the recipient and exactly what goes out; it is sent only if they confirm, and if they cancel nothing is sent. Only chats with earlier messages; one recipient per call, never bulk. Sending is paced (one at a time, spaced out, capped per hour and day). To tag people in a group (they get notified), list them in `mentions`: each a jid, a phone number or the person's name in that group; write `@Name` where the tag belongs in the text, or leave it out and the tag is put at the start. Groups only; a person who is not a member, or a name that fits several members, is refused and nothing is sent. Never write a bare number after an @ yourself: it does not tag anyone.",
     inputSchema: {
       type: "object",
       properties: {
@@ -254,12 +316,18 @@ export function sendTool(wa: WhatsApp): ExtensionTool {
         file: { type: "string", description: "The path of a local file to send" },
         mime: { type: "string", description: "The file's type, when its extension does not say" },
         reply_to: { type: "string", description: "The id of a message in this chat to quote" },
+        mentions: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Group chats only: people to tag, each a jid (143104216678644@lid or 46701234567@s.whatsapp.net), a phone number, or a member's name as whatsapp_thread shows it. Write @Name in the text where the tag belongs, or it is added at the start.",
+        },
       },
       required: ["chat"],
       additionalProperties: false,
     },
     call: async (args, ctx) => {
-      const send = prepare(wa, args);
+      const send = await prepare(wa, args);
       wa.preflightSend();
       // Audio carries no caption, so it has nothing for the reader to edit.
       if (wa.api.confirmEdit !== undefined && send.file?.kind !== "audio") {
@@ -284,17 +352,25 @@ async function sendEdited(
   const answered = await answer;
   if (answered === null) return CANCELLED;
   // Trimmed as `prepare` trims the given text.
-  const message = answered.trim();
-  if (send.file === null && message === "") return EMPTIED;
-  const sent = await queue(wa, ctx, { ...send, message });
-  if (message === send.message) return sent;
+  const typed = answered.trim();
+  if (send.file === null && typed === "") return EMPTIED;
+  // The reader saw `@Name`; what goes out holds `@<user>`, and a mention they
+  // deleted from the text is no longer one. No tag is added that they removed.
+  const { text: message, kept } = toWire(typed, send.mentions, false);
+  const sent = await queue(wa, ctx, { ...send, message, mentions: kept });
+  const dropped = send.mentions.filter((each) => !kept.includes(each));
+  const droppedNote =
+    dropped.length === 0
+      ? ""
+      : ` They removed the mention of ${dropped.map((each) => labelOf(each, send.mentions)).join(", ")}, so that person was not tagged.`;
+  if (typed === shownText(send)) return sent;
   const what = send.file === null ? "text" : "caption";
-  const final = message === "" ? "It went out with no caption." : `The ${what} sent:\n${message}`;
-  return `${sent}\nThe reader edited the ${what} before it was sent. ${final}`;
+  const final = typed === "" ? "It went out with no caption." : `The ${what} sent:\n${typed}`;
+  return `${sent}\nThe reader edited the ${what} before it was sent.${droppedNote} ${final}`;
 }
 
 async function queue(wa: WhatsApp, ctx: ExtensionToolContext, send: Send): Promise<string> {
-  const content = contentOf(send.message, send.file);
+  const content = contentOf(send.message, send.file, send.mentions);
   const { etaMs, sent } = wa.queueSend(send.jid, content, send.quoted?.raw);
   const seconds = Math.max(1, Math.round(etaMs / 1000));
   const queued = `Queued for ${send.who}: it goes out in about ${seconds} s, paced like a person typing.`;

@@ -15,7 +15,7 @@ session in plain words ("what's new on WhatsApp", "export my chat with Anna",
 | `whatsapp_export` | A whole conversation as a Markdown file in the session's scratchpad, paging back as far as the phone gives; media optional |
 | `whatsapp_new` | Messages others sent since the last call, per chat |
 | `whatsapp_media` | Saves one message's picture or file to disk |
-| `whatsapp_send` | Sends a text, or a local file with an optional caption, to one person or group |
+| `whatsapp_send` | Sends a text, or a local file with an optional caption, to one person or group; in a group, `mentions` tags members (by jid, number or name) so they are notified |
 | `whatsapp_link` | Links WhatsApp (the pairing dialog); also unlinks, pauses and resumes sending |
 
 Reads run at once. **Every send asks you first** on a confirm card over the

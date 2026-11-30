@@ -5,7 +5,7 @@ The WhatsApp extension works on the reader's own WhatsApp, linked to prifly as a
 - whatsapp_export: a whole conversation as a Markdown file, as far back as the phone gives, for analysis. Media only when asked.
 - whatsapp_new: the messages others sent since the last call, per chat.
 - whatsapp_media: saves one message's picture or file to disk and gives its path.
-- whatsapp_send: sends a text, or a local file with an optional caption, to one chat by chat id.
+- whatsapp_send: sends a text, or a local file with an optional caption, to one chat by chat id. To tag people in a group, give `mentions`: each a jid, a phone number or a member's name; write `@Name` in the text where the tag belongs (or it is put first). A bare "@number" typed in the text tags no one. Mentions in a one-to-one chat, of a non-member or of an ambiguous name are refused. The card shows tagged people by name.
 - whatsapp_link: links WhatsApp; also unlinks, pauses and resumes sending.
 
 Every send shows the reader a card with the recipient and exactly what goes out, and goes out only when they confirm it. "Not done: you cancelled" means nothing was sent; do not send it again unless the reader asks.
