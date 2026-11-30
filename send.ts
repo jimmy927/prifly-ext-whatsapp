@@ -307,7 +307,7 @@ export function sendTool(wa: WhatsApp): ExtensionTool {
   return {
     name: "whatsapp_send",
     description:
-      "Sends one WhatsApp message to one chat, a person or a group, by chat id (from whatsapp_chats), phone number or name: a text, or a local file (picture, video, audio or document, by its type) with an optional caption. The reader first sees a card with the recipient and exactly what goes out; it is sent only if they confirm, and if they cancel nothing is sent. Only chats with earlier messages; one recipient per call, never bulk. Sending is paced (one at a time, spaced out, capped per hour and day). To tag people in a group (they get notified), list them in `mentions`: each a jid, a phone number or the person's name in that group; write `@Name` where the tag belongs in the text, or leave it out and the tag is put at the start. Groups only; a person who is not a member, or a name that fits several members, is refused and nothing is sent. Never write a bare number after an @ yourself: it does not tag anyone.",
+      "Sends one WhatsApp message to one chat, a person or a group, by chat id (from whatsapp_chats), phone number or name: a text, or a local file (picture, video, audio or document, by its type) with an optional caption. The reader first sees a card with the recipient and exactly what goes out; it is sent only if they confirm, and if they cancel nothing is sent. Only chats with earlier messages; one recipient per call, never bulk. Sending is paced (one at a time, spaced out, capped per hour and day). To tag people in a group (they get notified), list them in `mentions`: each a jid, a phone number or the person's name in that group; write `@Name` where the tag belongs in the text, or leave it out and the tag is put at the start. Groups only; a person who is not a member, or a name that fits several members, is refused and nothing is sent. An @number in the text tags no one unless that person is in `mentions`.",
     inputSchema: {
       type: "object",
       properties: {
@@ -356,6 +356,8 @@ async function sendEdited(
   if (send.file === null && typed === "") return EMPTIED;
   // The reader saw `@Name`; what goes out holds `@<user>`, and a mention they
   // deleted from the text is no longer one. No tag is added that they removed.
+  // An unedited card sends exactly what was prepared and shown.
+  if (typed === shownText(send)) return await queue(wa, ctx, send);
   const { text: message, kept } = toWire(typed, send.mentions, false);
   const sent = await queue(wa, ctx, { ...send, message, mentions: kept });
   const dropped = send.mentions.filter((each) => !kept.includes(each));
@@ -363,7 +365,6 @@ async function sendEdited(
     dropped.length === 0
       ? ""
       : ` They removed the mention of ${dropped.map((each) => labelOf(each, send.mentions)).join(", ")}, so that person was not tagged.`;
-  if (typed === shownText(send)) return sent;
   const what = send.file === null ? "text" : "caption";
   const final = typed === "" ? "It went out with no caption." : `The ${what} sent:\n${typed}`;
   return `${sent}\nThe reader edited the ${what} before it was sent.${droppedNote} ${final}`;

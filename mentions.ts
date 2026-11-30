@@ -9,7 +9,7 @@
  */
 
 import { digitsOf } from "./message";
-import { bareJid, type MessageStore } from "./store";
+import { bareJid, isLidJid, isPnJid, type MessageStore } from "./store";
 import type { GroupParticipant } from "./types";
 
 /** One person tagged: `jid` as the group lists them, and the words in a text that stand for them. */
@@ -77,12 +77,15 @@ export function toWire(
   return { text: wire, kept: mentions.filter((mention) => hasToken(wire, mention.user)) };
 }
 
-/** What the card calls a mention: the name, unless two mentions share it or there is none. */
+/**
+ * What the card calls a mention: its name, but only when `toWire` turns that
+ * name back into this mention's token (no other mention shares it); else the number.
+ */
 export function labelOf(mention: Mention, mentions: Mention[]): string {
   const { name } = mention;
   if (name === null) return mention.user;
-  const twins = mentions.filter((other) => other.name?.toLowerCase() === name.toLowerCase());
-  return twins.length > 1 ? mention.user : name;
+  const back = aliasMap(mentions).get(name.toLowerCase());
+  return back === `@${mention.user}` ? name : mention.user;
 }
 
 /** The text for the reader: each `@<user>` as `@Name`. */
@@ -104,7 +107,8 @@ function membersOf(store: MessageStore, participants: GroupParticipant[]): Membe
       (jid): jid is string => typeof jid === "string" && jid.includes("@"),
     );
     // The group's own lid <-> number pairs are the best mapping there is: remember them.
-    for (const a of listed) for (const b of listed) store.addAlias(a, b);
+    const [lid, pn] = [listed.find(isLidJid), listed.find(isPnJid)];
+    if (lid !== undefined && pn !== undefined) store.addAlias(lid, pn);
     const addresses = new Set(listed.map(bareJid));
     for (const address of [...addresses]) {
       const twin = store.twinOf(address);

@@ -183,6 +183,30 @@ describe("whatsapp_send mentions: the card", () => {
     ]);
   });
 
+  test("two mentioned members who share a push name: the card falls back to the number and an unedited send tags both", async () => {
+    const h = await inTeam(true);
+    const DAN = "900000000005@lid";
+    const EVA = "900000000006@lid";
+    const talk = (id: string, who: string) => ({
+      key: { remoteJid: TEAM, id, fromMe: false, participant: who },
+      message: { conversation: "hej" },
+      messageTimestamp: 1_800_000_000,
+      pushName: "Sam",
+    });
+    h.sock().emit("messaging-history.set", {
+      chats: [],
+      contacts: [{ id: DAN, name: "Dan Alpha" }],
+      messages: [talk("G1", DAN), talk("G2", EVA)],
+    });
+    h.sock().groups.set(TEAM, [{ id: DAN }, { id: EVA }]);
+    h.fake.answerConfirmEdit((spec) => spec.content);
+    await h.fake.callTool("whatsapp_send", { chat: TEAM, text: "kolla", mentions: [DAN, EVA] });
+    expect(h.fake.confirms[0]?.content).toBe("@Dan Alpha @900000000006 kolla");
+    expect(sentContent(h)).toEqual([
+      { text: "@900000000005 @900000000006 kolla", mentions: [DAN, EVA] },
+    ]);
+  });
+
   test("editing: names map back to tokens, and a deleted mention is dropped", async () => {
     const h = await inTeam(true);
     h.fake.answerConfirmEdit((spec) => {
