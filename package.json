@@ -10,7 +10,7 @@
     "check": "bun --bun biome check ."
   },
   "dependencies": {
-    "baileys": "7.0.0-rc14"
+    "baileys": "7.0.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.14",
