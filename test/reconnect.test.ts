@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { OFFLINE_BATCH, OFFLINE_RETRY_MS, watchOfflineCatchUp } from "../offline";
 import { PACING } from "../pacing";
+import { NOT_LINKED_STATUS } from "../status";
 import type { WaVersion } from "../types";
 import { VERSION_TTL_MS, versionCache } from "../version";
 import { type Harness, LINKED_CREDS, LIVE_VERSION, settle, start } from "./harness";
@@ -36,13 +37,32 @@ describe("the announced version", () => {
 
   test("a stop during the fetch wins: no socket is made", async () => {
     const h = await begin({ secrets: { creds: LINKED_CREDS } });
-    h.sock().emit("connection.update", { connection: "open" });
     h.sock().emit("connection.update", closeWith(408));
     await settle();
-    h.stop();
+    h.holdVersion();
     h.clock.advance(1000);
     await settle();
+    expect(h.versionAsks).toHaveLength(2);
+    h.stop();
+    h.releaseVersion();
+    await settle();
     expect(h.sockets).toHaveLength(1);
+  });
+
+  test("an unlink during the fetch wins: no socket is made", async () => {
+    const h = await begin({ secrets: { creds: LINKED_CREDS } });
+    h.sock().emit("connection.update", closeWith(408));
+    await settle();
+    h.holdVersion();
+    h.clock.advance(1000);
+    await settle();
+    h.fake.answerConfirm(true);
+    await h.press("unlink");
+    await settle();
+    h.releaseVersion();
+    await settle();
+    expect(h.sockets).toHaveLength(1);
+    expect(h.status()).toBe(NOT_LINKED_STATUS);
   });
 
   test("cache: fetched once, kept for the TTL, refetched when forced or expired, a fallback never kept", async () => {

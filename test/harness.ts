@@ -235,6 +235,9 @@ export type Harness = {
   sockets: FakeSocket[];
   /** Each `latestVersion` call's `force`. */
   versionAsks: boolean[];
+  /** From now on `latestVersion` waits until `releaseVersion`, so a test can act during a fetch. */
+  holdVersion: () => void;
+  releaseVersion: () => void;
   /** The newest socket. */
   sock: () => FakeSocket;
   stop: () => void;
@@ -266,6 +269,7 @@ export async function start(
   const sockets: FakeSocket[] = [];
   const versionAsks: boolean[] = [];
   const versionFails = options.versionFails === true;
+  const hold = { on: false, waiting: [] as (() => void)[] };
   const runtime: Runtime = {
     codec: options.codec ?? fakeCodec,
     makeSocket: (socketOptions) => {
@@ -276,6 +280,7 @@ export async function start(
     latestVersion: async (force) => {
       versionAsks.push(force === true);
       if (versionFails) throw new Error("no network");
+      if (hold.on) await new Promise<void>((resolve) => hold.waiting.push(resolve));
       return LIVE_VERSION;
     },
   };
@@ -286,6 +291,13 @@ export async function start(
     folder,
     sockets,
     versionAsks,
+    holdVersion: () => {
+      hold.on = true;
+    },
+    releaseVersion: () => {
+      hold.on = false;
+      for (const resolve of hold.waiting.splice(0)) resolve();
+    },
     sock: () => {
       const [last] = sockets.slice(-1);
       if (last === undefined) throw new Error("no socket was made");

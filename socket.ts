@@ -124,7 +124,12 @@ export async function loadBaileys(): Promise<Runtime> {
       const found = await baileys.fetchLatestWaWebVersion({
         signal: AbortSignal.timeout(VERSION_FETCH_TIMEOUT_MS),
       });
-      return { version: found.version as WaVersion, isLatest: found.isLatest === true };
+      // Baileys swallows its own errors and answers its bundled version with isLatest false.
+      if (found.isLatest !== true) {
+        const reason = (found as { error?: unknown }).error;
+        throw new Error(reason instanceof Error ? reason.message : "no live version found");
+      }
+      return { version: found.version as WaVersion, isLatest: true };
     },
     () => Date.now(),
   );
