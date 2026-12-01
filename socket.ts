@@ -5,7 +5,11 @@
  * them a fake instead and never get here.
  */
 
-import type { Codec, RawMessage, Runtime, SocketOptions, WaSocket } from "./types";
+import { OFFLINE_BATCH, type OfflineWs, watchOfflineCatchUp } from "./offline";
+import type { Codec, RawMessage, Runtime, SocketOptions, WaSocket, WaVersion } from "./types";
+import { versionCache } from "./version";
+
+const VERSION_FETCH_TIMEOUT_MS = 8_000;
 
 type Fields = Record<string, string | number | boolean | null>;
 
@@ -57,11 +61,24 @@ export async function loadBaileys(): Promise<Runtime> {
     );
     const sock = baileys.makeWASocket({
       auth: { creds: options.auth.creds as never, keys },
+      ...(options.version === undefined ? {} : { version: options.version }),
       browser: baileys.Browsers.macOS("Desktop"),
       // Not "online": the phone keeps its own notifications.
       markOnlineOnConnect: false,
       syncFullHistory: false,
       logger: logger as never,
+    });
+    // Baileys asks for the first offline batch only; this asks for the rest. Its
+    // end() drops the websocket's close listeners, so the close event stops it too.
+    const stopOffline = watchOfflineCatchUp(sock.ws as unknown as OfflineWs, () =>
+      sock.sendNode({
+        tag: "ib",
+        attrs: {},
+        content: [{ tag: "offline_batch", attrs: { count: String(OFFLINE_BATCH) } }],
+      }),
+    );
+    sock.ev.on("connection.update", (update) => {
+      if (update.connection === "close") stopOffline();
     });
     return {
       ev: sock.ev as unknown as WaSocket["ev"],
@@ -102,5 +119,15 @@ export async function loadBaileys(): Promise<Runtime> {
     };
   };
 
-  return { codec, makeSocket };
+  const latestVersion = versionCache(
+    async () => {
+      const found = await baileys.fetchLatestWaWebVersion({
+        signal: AbortSignal.timeout(VERSION_FETCH_TIMEOUT_MS),
+      });
+      return { version: found.version as WaVersion, isLatest: found.isLatest === true };
+    },
+    () => Date.now(),
+  );
+
+  return { codec, makeSocket, latestVersion };
 }

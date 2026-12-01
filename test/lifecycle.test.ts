@@ -112,6 +112,7 @@ describe("staying connected", () => {
     expect(h.clock.waits.at(-1)).toBe(backoffMs(0, 0.5));
     expect(backoffMs(0, 0.5)).toBe(1000);
     h.clock.advance(1000);
+    await settle();
     expect(h.sockets).toHaveLength(2);
     h.sock().emit("connection.update", closeWith(408));
     await settle();

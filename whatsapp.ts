@@ -6,7 +6,9 @@
 
 import type { ExtensionSecretsApi, PairHandle } from "@prifly/extension-api";
 import { ACK_TIMEOUT_MS, ServerAcks } from "./acks";
+import { backfillAliases } from "./aliases";
 import { type AuthStore, clearAuth, meOf, openAuthStore } from "./auth-store";
+import { closeFields, LOGGED_OUT, messageOf, RESTART_REQUIRED, VERSION_REFUSED } from "./close";
 import { ingest } from "./ingest";
 import { LINKED_SHOWN_MS, openPairDialog, phoneDigits } from "./link";
 import type { MediaTarget } from "./media";
@@ -15,7 +17,6 @@ import {
   backoffMs,
   type Clock,
   HistoryLimiter,
-  lookupGapMs,
   PACING,
   SendQueue,
   sleep,
@@ -46,19 +47,6 @@ type HistoryWaiter = {
 const typedText = (content: OutgoingContent): string =>
   "text" in content ? content.text : "caption" in content ? (content.caption ?? "") : "";
 
-const LOGGED_OUT = 401;
-const RESTART_REQUIRED = 515;
-
-/** The HTTP-like code Baileys puts on a close (a Boom error's `output.statusCode`). */
-function statusOf(error: unknown): number | null {
-  const found = error as { output?: { statusCode?: unknown }; statusCode?: unknown } | null;
-  const code = found?.output?.statusCode ?? found?.statusCode;
-  return typeof code === "number" ? code : null;
-}
-
-const messageOf = (caught: unknown): string =>
-  caught instanceof Error ? caught.message : String(caught);
-
 export class WhatsApp {
   state: LinkState = "unlinked";
   /** Our own number, digits only, once known. */
@@ -81,6 +69,10 @@ export class WhatsApp {
   private auth: AuthStore | null = null;
   private generation = 0;
   private attempts = 0;
+  /** Quick reconnects in a row after a 405; reset when a connection opens. */
+  private versionRetries = 0;
+  /** The next connect fetches the WA Web version again (after a 405). */
+  private refreshVersion = false;
   private cancelReconnect: (() => void) | null = null;
   private pairing: PairHandle | null = null;
   private lastQr: string | null = null;
@@ -125,7 +117,7 @@ export class WhatsApp {
     this.number = digitsOf(meOf(auth.state.creds) ?? "");
     this.openStore();
     this.setState("connecting");
-    this.connect();
+    await this.connect();
   }
 
   /** Opens the pairing dialog (over `sessionId` when given) and starts a fresh link. */
@@ -142,7 +134,7 @@ export class WhatsApp {
     this.auth = await openAuthStore(this.secrets, this.runtime.codec);
     this.openStore();
     this.lastQr = null;
-    this.connect();
+    this.connectNow();
   }
 
   /** The reader's Unlink: log out on the phone's side, then forget everything. */
@@ -319,12 +311,24 @@ export class WhatsApp {
     }
   }
 
-  private connect(): void {
+  private async connect(): Promise<void> {
     const auth = this.auth;
     if (auth === null) return;
     const generation = ++this.generation;
     this.endSocket();
-    const sock = this.runtime.makeSocket({ auth: auth.state, log: this.api.log });
+    const force = this.refreshVersion;
+    this.refreshVersion = false;
+    // On failure the library's own bundled version is the fallback.
+    const version = await this.runtime.latestVersion(force).catch((caught): undefined => {
+      this.api.log("version_fetch_failed", { message: messageOf(caught).slice(0, 200) });
+    });
+    // A stop, unlink or newer connect during the fetch wins.
+    if (generation !== this.generation) return;
+    const sock = this.runtime.makeSocket({
+      auth: auth.state,
+      log: this.api.log,
+      ...(version === undefined ? {} : { version }),
+    });
     this.sock = sock;
     ingest(sock, {
       store: () => this.store,
@@ -374,9 +378,10 @@ export class WhatsApp {
 
   private onOpen(): void {
     this.attempts = 0;
+    this.versionRetries = 0;
     this.number = digitsOf(meOf(this.auth?.state.creds ?? {}) ?? "");
     this.setState("connected");
-    void this.backfillAliases(this.generation);
+    void this.lookUpAliases(this.generation);
     const handle = this.pairing;
     if (handle === null) return;
     this.pairing = null;
@@ -384,67 +389,61 @@ export class WhatsApp {
     this.clock.setTimer(() => handle.close(), LINKED_SHOWN_MS);
   }
 
-  /**
-   * Looks up the phone number behind each nameless LID contact, one lookup per
-   * `lookupGapMs`, so their saved names can be found. It runs beside the
-   * connection, asks about each LID once per run of the extension, and gives up
-   * for this run after three failures in a row; a failed lookup changes nothing.
-   */
-  private async backfillAliases(generation: number): Promise<void> {
-    const sock = this.sock;
-    if (this.backfilling || sock === null || this.store === null) return;
+  /** Runs beside the connection; see `aliases.ts`. */
+  private async lookUpAliases(generation: number): Promise<void> {
+    const { sock, store } = this;
+    if (this.backfilling || sock === null || store === null) return;
     this.backfilling = true;
-    let failures = 0;
     try {
-      const todo = this.store
-        .unmappedLids()
-        .filter((lid) => !this.lookedUp.has(lid))
-        .slice(0, PACING.lookupsPerRun);
-      for (const lid of todo) {
-        await sleep(this.clock, lookupGapMs(this.clock.random()));
-        if (generation !== this.generation || this.state !== "connected" || this.store === null) {
-          return;
-        }
-        this.lookedUp.add(lid);
-        try {
-          const pn = await sock.pnForLid(lid);
-          if (pn !== null) this.store.addAlias(lid, pn);
-          failures = 0;
-        } catch (caught) {
-          this.api.log("lid_lookup_failed", { message: messageOf(caught) });
-          if (++failures >= 3) return;
-        }
+      const alive = () =>
+        generation === this.generation && this.state === "connected" && this.store !== null;
+      if (await backfillAliases(sock, store, this.clock, this.lookedUp, alive, this.api.log)) {
+        this.onChange(false);
       }
-      if (todo.length > 0) this.onChange(false);
     } finally {
       this.backfilling = false;
     }
   }
 
   private async onClose(update: ConnectionUpdate): Promise<void> {
-    const code = statusOf(update.lastDisconnect?.error);
+    const fields = closeFields(update.lastDisconnect?.error);
+    const code = fields.code;
+    this.api.log("connection_closed", fields);
     if (code === LOGGED_OUT) {
       await this.loggedOut();
     } else if (code === RESTART_REQUIRED) {
-      this.connect();
+      this.connectNow();
+    } else if (code === VERSION_REFUSED) {
+      // WhatsApp refuses the version we announced: fetch the live one and try again soon.
+      this.refreshVersion = true;
+      const quick = ++this.versionRetries <= PACING.versionRetries;
+      this.scheduleReconnect(quick ? PACING.versionRetryMs : undefined);
     } else {
       this.scheduleReconnect();
     }
   }
 
-  private scheduleReconnect(): void {
+  /** Connects, logging what stops it: nothing awaits it. */
+  private connectNow(): void {
+    this.connect().catch((caught) =>
+      this.api.log("connect_failed", { message: messageOf(caught).slice(0, 200) }),
+    );
+  }
+
+  /** Reconnects after `fixedMs`, or after the growing backoff when left out. */
+  private scheduleReconnect(fixedMs?: number): void {
     const finished = meOf(this.auth?.state.creds ?? {}) !== null;
     if (!finished && this.pairing === null) {
       this.setState("unlinked");
       return;
     }
     this.setState(finished ? "reconnecting" : "linking");
-    const delay = backoffMs(this.attempts++, this.clock.random());
+    const delay = fixedMs ?? backoffMs(this.attempts++, this.clock.random());
     this.api.log("reconnect_scheduled", { attempt: this.attempts, delay_ms: delay });
     this.cancelReconnect?.();
     this.cancelReconnect = this.clock.setTimer(() => {
       this.cancelReconnect = null;
-      this.connect();
+      this.connectNow();
     }, delay);
   }
 

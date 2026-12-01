@@ -20,6 +20,7 @@ import type {
   SocketOptions,
   WaEvents,
   WaSocket,
+  WaVersion,
 } from "../types";
 import { type FakeApi, fakeApi } from "./fake-api";
 
@@ -216,6 +217,9 @@ export class FakeSocket implements WaSocket {
   }
 }
 
+/** The WA Web version the fake runtime says is live. */
+export const LIVE_VERSION: WaVersion = [2, 3000, 1056722174];
+
 export const fakeCodec: Codec = {
   stringify: (value) => JSON.stringify(value),
   parse: (text) => JSON.parse(text),
@@ -229,6 +233,8 @@ export type Harness = {
   clock: FakeClock;
   folder: string;
   sockets: FakeSocket[];
+  /** Each `latestVersion` call's `force`. */
+  versionAsks: boolean[];
   /** The newest socket. */
   sock: () => FakeSocket;
   stop: () => void;
@@ -245,6 +251,8 @@ export async function start(
     settings?: Record<string, number>;
     /** The codec in place of `fakeCodec`, e.g. Baileys' own from `loadBaileys`. */
     codec?: Codec;
+    /** `latestVersion` throws, as when the version cannot be fetched. */
+    versionFails?: boolean;
   } = {},
 ): Promise<Harness> {
   const folder = mkdtempSync(join(tmpdir(), "wa-test-"));
@@ -256,12 +264,19 @@ export async function start(
   for (const [key, value] of Object.entries(options.secrets ?? {})) fake.secrets.set(key, value);
   const clock = new FakeClock();
   const sockets: FakeSocket[] = [];
+  const versionAsks: boolean[] = [];
+  const versionFails = options.versionFails === true;
   const runtime: Runtime = {
     codec: options.codec ?? fakeCodec,
     makeSocket: (socketOptions) => {
       const sock = new FakeSocket(socketOptions);
       sockets.push(sock);
       return sock;
+    },
+    latestVersion: async (force) => {
+      versionAsks.push(force === true);
+      if (versionFails) throw new Error("no network");
+      return LIVE_VERSION;
     },
   };
   const stop = await activate(fake.api, { runtime, clock });
@@ -270,6 +285,7 @@ export async function start(
     clock,
     folder,
     sockets,
+    versionAsks,
     sock: () => {
       const [last] = sockets.slice(-1);
       if (last === undefined) throw new Error("no socket was made");

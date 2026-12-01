@@ -29,6 +29,13 @@ export const PACING = {
   /** Reconnecting after a drop: 1 s, 2 s, 4 s, ... up to this, each +-20 % so many hosts do not line up. */
   reconnectFirstMs: 1_000,
   reconnectMaxMs: 300_000,
+  /**
+   * A 405 means WhatsApp refused the version we announced: reconnect after this
+   * long with a fresh version, at most `versionRetries` times in a row before
+   * the normal backoff takes over (a 405 that stays has another cause).
+   */
+  versionRetryMs: 2_000,
+  versionRetries: 3,
 } as const;
 
 const HOUR = 3_600_000;

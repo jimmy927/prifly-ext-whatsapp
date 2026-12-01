@@ -161,8 +161,13 @@ export type Codec = {
   reviveMessage(value: unknown): RawMessage;
 };
 
+/** A WA Web version as WhatsApp reads it: [2, 3000, revision]. */
+export type WaVersion = [number, number, number];
+
 export type SocketOptions = {
   auth: AuthState;
+  /** The WA Web version to announce; the library's bundled one when left out. */
+  version?: WaVersion;
   /** Where the library's own warnings and errors go. */
   log: (event: string, fields?: Record<string, string | number | boolean | null>) => void;
 };
@@ -170,4 +175,12 @@ export type SocketOptions = {
 export type SocketFactory = (options: SocketOptions) => WaSocket;
 
 /** What `socket.ts` gives once Baileys is loaded. */
-export type Runtime = { codec: Codec; makeSocket: SocketFactory };
+export type Runtime = {
+  codec: Codec;
+  makeSocket: SocketFactory;
+  /**
+   * The live WA Web version to announce, kept for a few hours; `force` fetches
+   * again. Falls back to the library's bundled version when the fetch fails.
+   */
+  latestVersion(force?: boolean): Promise<WaVersion>;
+};
